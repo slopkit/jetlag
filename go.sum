@@ -1,0 +1,4 @@
+github.com/bkaznowski/epochd v0.8.1 h1:xAS/ZdampA6BxRkk5CEyRXAzFMRqAV9BZ1Taw3J3w0s=
+github.com/bkaznowski/epochd v0.8.1/go.mod h1:oXK4kAF9EeCAO9ijC5JObyyF5CItTzbz34qtUmTs5vw=
+golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=
+golang.org/x/sys v0.50.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
