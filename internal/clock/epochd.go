@@ -5,6 +5,7 @@ package clock
 import (
 	"errors"
 	"fmt"
+	"os/exec"
 	"syscall"
 	"time"
 
@@ -114,4 +115,29 @@ func mapError(err error) error {
 	default:
 		return err
 	}
+}
+
+// Start starts cmd with its Wall Clock already set to d, before the program
+// runs any of its own code, and leaves it running. cmd must not have been
+// started. The child stays a descendant of this process, so later operations
+// on it need no extra privilege.
+func (e Epochd) Start(cmd *exec.Cmd, d Desired) error {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Ptrace = true
+	var err error
+	if d.Frozen {
+		_, err = inject.InjectFrozenFollowChild(cmd, d.At)
+	} else {
+		_, err = inject.InjectAtTimeFollowChild(cmd, e.now().Add(d.Offset))
+	}
+	if err != nil {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+		return mapError(err)
+	}
+	return nil
 }

@@ -4,6 +4,7 @@ package clock
 
 import (
 	"errors"
+	"os/exec"
 	"time"
 )
 
@@ -19,6 +20,7 @@ type Epochd struct {
 
 var _ Backend = Epochd{}
 
-func (Epochd) Read(int) (State, error)  { return State{}, ErrUnsupportedPlatform }
-func (Epochd) Apply(int, Desired) error { return ErrUnsupportedPlatform }
-func (Epochd) Uninstall(int) error      { return ErrUnsupportedPlatform }
+func (Epochd) Read(int) (State, error)        { return State{}, ErrUnsupportedPlatform }
+func (Epochd) Apply(int, Desired) error       { return ErrUnsupportedPlatform }
+func (Epochd) Uninstall(int) error            { return ErrUnsupportedPlatform }
+func (Epochd) Start(*exec.Cmd, Desired) error { return ErrUnsupportedPlatform }
