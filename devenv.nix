@@ -6,6 +6,7 @@
 
   packages = with pkgs; [
     curl
+    file
     git
     jq
   ];

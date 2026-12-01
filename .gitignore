@@ -4,3 +4,5 @@
 /.devenv.flake.nix
 /.direnv/
 node_modules/
+/spikes/**/target/
+/bin/
