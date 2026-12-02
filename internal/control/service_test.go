@@ -48,9 +48,9 @@ func (b *fakeBackend) Apply(pid int, d clock.Desired) error {
 	b.applied = append(b.applied, pid)
 	gen := b.states[pid].Generation + 1
 	if d.Frozen {
-		b.states[pid] = clock.State{Mode: clock.Frozen, At: d.At, Injected: true, Generation: gen}
+		b.states[pid] = clock.State{Mode: clock.Frozen, At: d.At, Injected: true, Generation: gen, Monotonic: d.Monotonic}
 	} else {
-		b.states[pid] = clock.State{Mode: clock.Advancing, Offset: d.Offset, Injected: true, Generation: gen}
+		b.states[pid] = clock.State{Mode: clock.Advancing, Offset: d.Offset, Injected: true, Generation: gen, Monotonic: d.Monotonic}
 	}
 	return nil
 }
@@ -157,7 +157,6 @@ func TestShiftRejects(t *testing.T) {
 		req  ShiftRequest
 		code string
 	}{
-		{"monotonic", ShiftRequest{Target: "pid:10", Offset: "1d", Monotonic: true}, CodeUnsupported},
 		{"neither offset nor at", ShiftRequest{Target: "pid:10"}, CodeInvalid},
 		{"both", ShiftRequest{Target: "pid:10", Offset: "1d", At: "2030-01-01T00:00:00Z"}, CodeInvalid},
 		{"bad offset", ShiftRequest{Target: "pid:10", Offset: "tomorrow"}, CodeInvalid},
@@ -391,15 +390,61 @@ func TestReconcileLogsAFailingProcessOnce(t *testing.T) {
 
 func TestChildTargetMeansTheRunCommand(t *testing.T) {
 	h := newHarness()
-	h.rs.set("pid:42", 42)
+	h.rs.set("tree:42", 42)
 	if _, err := h.svc.Status(ctx(), TargetRequest{Target: "child"}); err == nil {
 		t.Fatal("`child` must be refused outside jetlag run")
 	}
 	h.svc.Child = 42
 	for _, spec := range []string{"child", ""} {
 		r := must(t)(h.svc.Shift(ctx(), ShiftRequest{Target: spec, Offset: "1d"}))
-		if r.Target != "pid:42" || len(r.Processes) != 1 {
+		if r.Target != "tree:42" || len(r.Processes) != 1 {
 			t.Fatalf("target %q: result = %+v", spec, r)
 		}
+	}
+}
+
+// A Monotonic Shift is a per-process option that every later change keeps.
+func TestMonotonicShiftIsKeptByLaterChanges(t *testing.T) {
+	h := newHarness()
+	h.rs.set("pid:10", 10)
+	h.rs.set("pid:11", 11)
+
+	res := must(t)(h.svc.Shift(ctx(), ShiftRequest{Target: "pid:10", Offset: "1d", Monotonic: true}))
+	if !res.Processes[0].Monotonic {
+		t.Fatalf("shift --monotonic: %+v", res.Processes[0])
+	}
+	if must(t)(h.svc.Shift(ctx(), ShiftRequest{Target: "pid:11", Offset: "1d"})).Processes[0].Monotonic {
+		t.Error("a shift without --monotonic reports one")
+	}
+
+	for name, op := range map[string]func() (*Result, error){
+		"advance":  func() (*Result, error) { return h.svc.Advance(ctx(), AdvanceRequest{Target: "pid:10", By: "1h"}) },
+		"freeze":   func() (*Result, error) { return h.svc.Freeze(ctx(), FreezeRequest{Target: "pid:10"}) },
+		"unfreeze": func() (*Result, error) { return h.svc.Unfreeze(ctx(), TargetRequest{Target: "pid:10"}) },
+	} {
+		r, err := op()
+		if err != nil || !r.Processes[0].Monotonic {
+			t.Errorf("%s dropped the Monotonic Shift: %+v, %v", name, r, err)
+		}
+	}
+	if r := must(t)(h.svc.Advance(ctx(), AdvanceRequest{Target: "pid:11", By: "1h"})); r.Processes[0].Monotonic {
+		t.Error("advance added a Monotonic Shift")
+	}
+	if r := must(t)(h.svc.Reset(ctx(), TargetRequest{Target: "pid:10"})); r.Processes[0].Monotonic {
+		t.Errorf("reset left a Monotonic Shift: %+v", r.Processes[0])
+	}
+}
+
+// The Target `child` of a `jetlag run` is the program and what it started.
+func TestChildTargetIsTheTree(t *testing.T) {
+	h := newHarness()
+	h.svc.Child = 50
+	h.rs.set("tree:50", 50, 51, 52)
+	res := must(t)(h.svc.Shift(ctx(), ShiftRequest{Target: "child", Offset: "1d"}))
+	if len(res.Processes) != 3 || res.Target != "tree:50" {
+		t.Errorf("child resolved to %s with %d processes, want tree:50 with 3", res.Target, len(res.Processes))
+	}
+	if res = must(t)(h.svc.Status(ctx(), TargetRequest{})); len(res.Processes) != 3 {
+		t.Errorf("an empty Target should mean the child tree: %+v", res)
 	}
 }

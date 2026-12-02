@@ -1,0 +1,21 @@
+# Optional. Only the gateway may reach the agents' API (the token is the other
+# line of defence), and only the agents' ports are open on them. Needs a CNI
+# that enforces NetworkPolicy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: jetlag-agent
+  namespace: jetlag-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: jetlag-agent
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: jetlag-gateway
+      ports:
+        - port: 7420
+          protocol: TCP

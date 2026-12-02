@@ -68,10 +68,24 @@ var (
 
 func startJetlagRun(t *testing.T, runArgs ...string) *runningJetlag {
 	t.Helper()
+	return startJetlagRunMode(t, "print", runArgs...)
+}
+
+// startJetlagRunMode runs the test binary as the command, in mode "print" (it
+// prints its clock) or "spawn" (it starts a process that does).
+func startJetlagRunMode(t *testing.T, mode string, runArgs ...string) *runningJetlag {
+	t.Helper()
+	return startJetlagRunCommand(t, mode, runArgs, os.Args[0])
+}
+
+// startJetlagRunCommand is startJetlagRunMode for any command line.
+func startJetlagRunCommand(t *testing.T, mode string, runArgs []string, command ...string) *runningJetlag {
+	t.Helper()
 	args := append([]string{"run", "--listen", "127.0.0.1:0"}, runArgs...)
-	args = append(args, "--", os.Args[0])
+	args = append(args, "--")
+	args = append(args, command...)
 	cmd := exec.Command(jetlag(t), args...)
-	cmd.Env = append(os.Environ(), "JETLAG_TARGET=print")
+	cmd.Env = append(os.Environ(), "JETLAG_TARGET="+mode)
 	stdout, _ := cmd.StdoutPipe()
 	stderr, _ := cmd.StderrPipe()
 	j := &runningJetlag{cmd: cmd, stderr: &bytes.Buffer{}}
@@ -154,6 +168,15 @@ func (j *runningJetlag) skew(t *testing.T) time.Duration {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// monoNow returns the monotonic reading of the target's next line.
+func (j *runningJetlag) monoNow(t *testing.T) time.Duration {
+	t.Helper()
+	j.skew(t)
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.last.mono
 }
 
 // cli runs the jetlag binary as a client of j.
@@ -250,10 +273,22 @@ func TestCLIAndHTTPAPIAgainstARunningChild(t *testing.T) {
 		t.Fatalf("unfreeze: %d %s", code, errs)
 	}
 
-	// An unsupported option fails with a clear message and exit code 1.
-	_, errs, code = j.cli(t, "shift", "--target", tg, "--offset", "1d", "--monotonic")
-	if code != 1 || !strings.Contains(errs, "Monotonic Shift is not supported") {
-		t.Errorf("monotonic: code %d stderr %q", code, errs)
+	// A Monotonic Shift is opt-in; a later plain shift takes it away again.
+	if j.monoNow(t) > time.Minute {
+		t.Errorf("monotonic clock at %v without --monotonic", j.monoNow(t))
+	}
+	out, errs, code = j.cli(t, "shift", "--target", tg, "--offset", "2d", "--monotonic")
+	if code != 0 || !strings.Contains(out, "+mono") {
+		t.Fatalf("shift --monotonic: code %d\n%s\n%s", code, out, errs)
+	}
+	if m := j.monoNow(t); !within(m, 2*day, tolerance) {
+		t.Errorf("monotonic clock at %v after a 2d Monotonic Shift", m)
+	}
+	if _, errs, code = j.cli(t, "shift", "--target", tg, "--offset", "2d"); code != 0 {
+		t.Fatalf("plain shift: %d %s", code, errs)
+	}
+	if m := j.monoNow(t); m > time.Minute {
+		t.Errorf("monotonic clock at %v after a plain shift", m)
 	}
 
 	// reset
@@ -349,5 +384,60 @@ func TestServeWithTokenOverTheNetworkInterface(t *testing.T) {
 	}
 	if got := get("s3cret"); got != 200 {
 		t.Errorf("token: %d", got)
+	}
+}
+
+// `jetlag run -- <launcher>`: the program a launcher (cargo run, a shell script,
+// make) starts is shifted from its first instruction, and the API's `child`
+// Target covers it. Reset undoes all of it.
+func TestRunFollowsTheProcessesTheCommandStarts(t *testing.T) {
+	j := startJetlagRunMode(t, "spawn", "--offset", "2d")
+	if s := j.skew(t); !within(s, 2*day, tolerance) {
+		t.Skipf("the grandchild's skew is %v; ptrace may be blocked (stderr: %s)", s, j.stderr)
+	}
+
+	out, errs, code := j.cli(t, "resolve", "--target", "child")
+	if code != 0 || strings.Count(out, "\n") < 3 { // header line, launcher, program
+		t.Fatalf("resolve child: code %d\n%s\n%s", code, out, errs)
+	}
+	out, errs, code = j.cli(t, "shift", "--target", "child", "--offset", "10d", "--monotonic")
+	if code != 0 {
+		t.Fatalf("shift child: %d\n%s\n%s", code, out, errs)
+	}
+	if !strings.Contains(out, "2 processes") {
+		t.Errorf("shift child should reach the launcher and its program:\n%s", out)
+	}
+	if s := j.skew(t); !within(s, 10*day, tolerance) {
+		t.Errorf("grandchild skew %v after shifting the tree, want 10d", s)
+	}
+	if m := j.monoNow(t); !within(m, 10*day, tolerance) {
+		t.Errorf("grandchild monotonic clock at %v, want 10d", m)
+	}
+
+	if out, errs, code = j.cli(t, "reset", "--target", "child"); code != 0 {
+		t.Fatalf("reset child: %d\n%s\n%s", code, out, errs)
+	}
+	if s := j.skew(t); !within(s, 0, tolerance) {
+		t.Errorf("grandchild skew %v after reset", s)
+	}
+	if m := j.monoNow(t); m > time.Minute {
+		t.Errorf("grandchild monotonic clock at %v after reset", m)
+	}
+	// After a reset the tree is shifted once more, for the processes that
+	// exist now.
+	if _, errs, code = j.cli(t, "shift", "--target", "child", "--offset", "1d"); code != 0 {
+		t.Fatalf("shift after reset: %d %s", code, errs)
+	}
+	if s := j.skew(t); !within(s, day, tolerance) {
+		t.Errorf("grandchild skew %v after shifting again", s)
+	}
+}
+
+func TestRunNoFollowShiftsOnlyTheCommand(t *testing.T) {
+	j := startJetlagRunMode(t, "spawn", "--no-follow", "--offset", "2d")
+	// The launcher is shifted; the program it starts is not, and prints.
+	time.Sleep(500 * time.Millisecond)
+	if s := j.skew(t); !within(s, 0, tolerance) {
+		t.Errorf("with --no-follow the grandchild's skew is %v, want real time", s)
 	}
 }

@@ -53,8 +53,9 @@ type ShiftRequest struct {
 	At string `json:"at,omitempty"`
 	// Freeze stops the clock at the shifted instant instead of letting it run.
 	Freeze bool `json:"freeze,omitempty"`
-	// Monotonic asks for a Monotonic Shift. It is not supported yet and the
-	// request is refused.
+	// Monotonic asks for a Monotonic Shift: CLOCK_MONOTONIC, CLOCK_BOOTTIME and
+	// their variants move with the Wall Clock. Off by default; see
+	// docs/monotonic.md for what it does to timers.
 	Monotonic bool `json:"monotonic,omitempty"`
 }
 
@@ -78,6 +79,10 @@ type ProcessState struct {
 	PID     int    `json:"pid"`
 	Comm    string `json:"comm"`
 	Cmdline string `json:"cmdline,omitempty"`
+	// Pod is "<namespace>/<name>" for a process of a Kubernetes Target, and
+	// Node is the node it runs on (pids repeat across nodes).
+	Pod  string `json:"pod,omitempty"`
+	Node string `json:"node,omitempty"`
 	// Mode is "real", "advancing" or "frozen".
 	Mode clock.Mode `json:"mode,omitempty"`
 	// Time is the Wall Clock the process sees now.
@@ -86,6 +91,8 @@ type ProcessState struct {
 	// informational: it shrinks as real time passes.
 	Offset        string `json:"offset,omitempty"`
 	OffsetSeconds int64  `json:"offset_seconds"`
+	// Monotonic reports a Monotonic Shift on the process.
+	Monotonic bool `json:"monotonic,omitempty"`
 	// Injected reports whether epochd's hooks are in the process.
 	Injected   bool          `json:"injected"`
 	Generation uint32        `json:"generation,omitempty"`
@@ -127,6 +134,8 @@ type Resolution struct {
 	Target    string           `json:"target"`
 	Processes []target.Process `json:"processes"`
 	Skipped   []target.Skipped `json:"skipped,omitempty"`
+	// Notes explain an empty or partial result (a pod that is not running).
+	Notes []string `json:"notes,omitempty"`
 }
 
 // Error is a request-level failure.

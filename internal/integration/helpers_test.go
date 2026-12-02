@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -25,9 +26,21 @@ import (
 
 // The test binary doubles as a target program: with JETLAG_TARGET=print it
 // prints "<pid> go <wall unix ms> <monotonic ms since start>" every 50 ms.
+//
+// With JETLAG_TARGET=spawn it starts that program as its own child and waits,
+// the way `cargo run` starts the program it built.
 func TestMain(m *testing.M) {
-	if os.Getenv("JETLAG_TARGET") == "print" {
+	switch os.Getenv("JETLAG_TARGET") {
+	case "print":
 		printClock()
+		return
+	case "spawn":
+		cmd := exec.Command(os.Args[0])
+		cmd.Env = append(os.Environ(), "JETLAG_TARGET=print")
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			os.Exit(1)
+		}
 		return
 	}
 	os.Exit(m.Run())
@@ -37,7 +50,10 @@ func printClock() {
 	start := time.Now()
 	for {
 		fmt.Printf("%d go %d %d\n", os.Getpid(), time.Now().UnixMilli(), time.Since(start).Milliseconds())
-		time.Sleep(50 * time.Millisecond)
+		// Not time.Sleep: a runtime timer armed on a shifted monotonic clock
+		// would wait for the whole shift if the shift were taken away again.
+		ts := syscall.Timespec{Nsec: 50_000_000}
+		_ = syscall.Nanosleep(&ts, nil)
 	}
 }
 

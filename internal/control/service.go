@@ -29,8 +29,8 @@ type Service struct {
 	Continuous bool
 	Logger     *slog.Logger
 	// Child is the pid `jetlag run` started. When set, the Target `child`
-	// (or no Target at all) means `pid:<Child>`, so callers of a run's API
-	// need not know the pid.
+	// (or no Target at all) means `tree:<Child>`, the program and the
+	// processes it started, so callers of a run's API need not know the pid.
 	Child int
 
 	mu      sync.Mutex
@@ -77,7 +77,7 @@ func (s *Service) log() *slog.Logger {
 // resolve parses and resolves a Target, mapping failures to *Error.
 func (s *Service) resolve(spec string) (target.Target, target.Resolution, error) {
 	if s.Child != 0 && (spec == "" || spec == ChildTarget) {
-		spec = fmt.Sprintf("pid:%d", s.Child)
+		spec = fmt.Sprintf("tree:%d", s.Child)
 	}
 	t, err := target.Parse(spec)
 	if err != nil {
@@ -99,7 +99,7 @@ func (s *Service) Resolve(_ context.Context, req TargetRequest) (*Resolution, er
 	if err != nil {
 		return nil, err
 	}
-	return &Resolution{Target: t.String(), Processes: nonNil(res.Processes), Skipped: res.Skipped}, nil
+	return &Resolution{Target: t.String(), Processes: nonNil(res.Processes), Skipped: res.Skipped, Notes: res.Notes}, nil
 }
 
 func nonNil[T any](s []T) []T {
@@ -128,9 +128,6 @@ func (s *Service) Status(_ context.Context, req TargetRequest) (*Result, error) 
 
 // Shift implements Controller.
 func (s *Service) Shift(_ context.Context, req ShiftRequest) (*Result, error) {
-	if req.Monotonic {
-		return nil, &Error{Code: CodeUnsupported, Message: "Monotonic Shift is not supported yet: epochd leaves CLOCK_MONOTONIC and CLOCK_BOOTTIME alone (planned upstream, see docs/upstream.md)"}
-	}
 	if (req.Offset == "") == (req.At == "") {
 		return nil, invalid("exactly one of offset and at is required")
 	}
@@ -149,9 +146,9 @@ func (s *Service) Shift(_ context.Context, req ShiftRequest) (*Result, error) {
 		}
 		offset = at.Sub(now)
 	}
-	want := clock.Desired{Offset: offset}
+	want := clock.Desired{Offset: offset, Monotonic: req.Monotonic}
 	if req.Freeze {
-		want = clock.Desired{Frozen: true, At: now.Add(offset)}
+		want = clock.Desired{Frozen: true, At: now.Add(offset), Monotonic: req.Monotonic}
 	}
 	t, res, err := s.resolve(req.Target)
 	if err != nil {
@@ -186,16 +183,22 @@ func (s *Service) Freeze(_ context.Context, req FreezeRequest) (*Result, error) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	if at.IsZero() {
+	// Freezing keeps a Monotonic Shift the lowest pid has.
+	mono := false
+	explicit := !at.IsZero()
+	if !explicit {
 		at = now
-		for _, p := range res.Processes { // lowest pid first
-			if st, err := s.Backend.Read(p.PID); err == nil {
+	}
+	for _, p := range res.Processes { // lowest pid first
+		if st, err := s.Backend.Read(p.PID); err == nil {
+			if !explicit {
 				at = st.Time(now)
-				break
 			}
+			mono = st.Monotonic
+			break
 		}
 	}
-	want := clock.Desired{Frozen: true, At: at}
+	want := clock.Desired{Frozen: true, At: at, Monotonic: mono}
 	out := s.newResult(t, res, now)
 	for _, p := range res.Processes {
 		out.Processes = append(out.Processes, s.observe(p, now, func() error { return s.Backend.Apply(p.PID, want) }))
@@ -212,7 +215,7 @@ func (s *Service) Unfreeze(_ context.Context, req TargetRequest) (*Result, error
 		if st.Mode != clock.Frozen {
 			return clock.Desired{}, false // nothing to unfreeze
 		}
-		return clock.Desired{Offset: st.At.Sub(now)}, true
+		return clock.Desired{Offset: st.At.Sub(now), Monotonic: st.Monotonic}, true
 	})
 }
 
@@ -231,9 +234,9 @@ func (s *Service) Advance(_ context.Context, req AdvanceRequest) (*Result, error
 // real time.
 func advanced(st clock.State, by time.Duration) clock.Desired {
 	if st.Mode == clock.Frozen {
-		return clock.Desired{Frozen: true, At: st.At.Add(by)}
+		return clock.Desired{Frozen: true, At: st.At.Add(by), Monotonic: st.Monotonic}
 	}
-	return clock.Desired{Offset: st.Offset + by}
+	return clock.Desired{Offset: st.Offset + by, Monotonic: st.Monotonic}
 }
 
 // change applies a per-process transformation of the current state.
@@ -291,7 +294,7 @@ func (s *Service) Reset(_ context.Context, req TargetRequest) (*Result, error) {
 }
 
 func (s *Service) newResult(t target.Target, res target.Resolution, now time.Time) *Result {
-	return &Result{Target: t.String(), Now: now, Processes: []ProcessState{}, Skipped: res.Skipped}
+	return &Result{Target: t.String(), Now: now, Processes: []ProcessState{}, Skipped: res.Skipped, Warnings: append([]string(nil), res.Notes...)}
 }
 
 func finish(r *Result) {
@@ -301,8 +304,8 @@ func finish(r *Result) {
 // warnNotContinuous adds the warning that a one-shot shift of a cgroup misses
 // processes that start later.
 func (s *Service) warnNotContinuous(r *Result, t target.Target) {
-	if t.Kind == target.Cgroup && !s.Continuous {
-		r.Warnings = append(r.Warnings, "one-shot: processes that start in this cgroup later are not shifted; run jetlag serve to cover them")
+	if t.Kind.Watchable() && !s.Continuous {
+		r.Warnings = append(r.Warnings, "one-shot: processes that start in this Target later are not shifted; run jetlag serve to cover them")
 	}
 	if t.Kind == target.Cgroup && len(r.Processes) == 0 {
 		r.Warnings = append(r.Warnings, "the cgroup has no shiftable processes right now")
@@ -311,7 +314,7 @@ func (s *Service) warnNotContinuous(r *Result, t target.Target) {
 
 // observe runs op (if any) on the process and reports its resulting state.
 func (s *Service) observe(p target.Process, now time.Time, op func() error) ProcessState {
-	ps := ProcessState{PID: p.PID, Comm: p.Comm, Cmdline: p.Cmdline}
+	ps := ProcessState{PID: p.PID, Comm: p.Comm, Cmdline: p.Cmdline, Pod: p.Pod, Node: p.Node}
 	if op != nil {
 		if err := op(); err != nil {
 			ps.Error = classify(err)
@@ -324,6 +327,7 @@ func (s *Service) observe(p target.Process, now time.Time, op func() error) Proc
 		return ps
 	}
 	ps.Mode = st.Mode
+	ps.Monotonic = st.Monotonic
 	ps.Injected = st.Injected
 	ps.Generation = st.Generation
 	ps.Time = st.Time(now).UTC()
@@ -359,7 +363,7 @@ func parseTime(s string) (time.Time, error) {
 // setWatch records the Wall Clock a cgroup Target should have, for Reconcile.
 // Callers hold s.mu. A Desired that equals real time removes the watch.
 func (s *Service) setWatch(t target.Target, d clock.Desired) {
-	if t.Kind != target.Cgroup {
+	if !t.Kind.Watchable() {
 		return
 	}
 	if !d.Frozen && d.Offset == 0 {

@@ -28,7 +28,9 @@ An **Offset** (`offset`, `by`) is a duration in days, hours, minutes and seconds
 | `POST /v1/advance` | `{"target":"T","by":"1h"}` | Moves each clock by `by` (negative moves back), keeping its mode. A frozen clock stays frozen. |
 | `POST /v1/reset` | `{"target":"T"}` | Back to real time. Removes every Injection, so processes behave as if Jetlag had never touched them. Works on a process that was never injected. |
 
-`monotonic: true` (a Monotonic Shift) is refused with `501 unsupported`: epochd does not move `CLOCK_MONOTONIC`. See [`upstream.md`](upstream.md).
+`monotonic: true` is a Monotonic Shift: the monotonic clocks move with the Wall Clock (see [`monotonic.md`](monotonic.md) for what that does to timers). Processes report `"monotonic": true` in results. `advance`, `freeze` and `unfreeze` keep it.
+
+A Target is `pid:<pid>`, `tree:<pid>` (the process and all its descendants now), `cgroup:<path>`, or under `jetlag run --listen`, `child`.
 
 ## Responses
 
@@ -55,7 +57,7 @@ An **Offset** (`offset`, `by`) is a duration in days, hours, minutes and seconds
     }
   ],
   "skipped": [{"pid": 7, "comm": "kworker", "reason": "kernel thread"}],
-  "warnings": ["one-shot: processes that start in this cgroup later are not shifted; run jetlag serve to cover them"]
+  "warnings": ["one-shot: processes that start in this Target later are not shifted; run jetlag serve to cover them"]
 }
 ```
 
@@ -100,14 +102,14 @@ A `403` or `500` with a `processes` body is a Result. A body with an `error` obj
 | `403` | `forbidden` | No token configured and the `Host` header is not loopback. |
 | `404` | `not_found` | The process or cgroup does not exist, or the endpoint does not. |
 | `415` | `invalid_request` | A `POST` without `Content-Type: application/json`. |
-| `501` | `unsupported` | `monotonic: true`. |
+| `501` | `unsupported` | Reserved for options a backend cannot do (none today). |
 | `500` | `internal` | Anything unexpected. |
 
 ## Cgroup Targets and new processes
 
 A process that starts in a cgroup Target after a shift gets the shift too, but only while a server is running. `jetlag serve` runs a reconciler (every `--reconcile-interval`, default 500 ms) that injects new members of every cgroup Target that is shifted. The record of those Targets lives in the server's memory: restarting the server forgets them, although the processes stay shifted. A one-shot CLI call (`jetlag shift --target cgroup:...` with no `--server`) shifts only the processes there now and prints a warning.
 
-Under `jetlag run --listen`, the Target `child` (or an empty or missing `target`) is the command `jetlag run` started.
+Under `jetlag run --listen`, the Target `child` (or an empty or missing `target`) is `tree:<pid>` of the command `jetlag run` started: the command and the processes it started.
 
 A PID Target is only that process. Its children are not followed. Use a cgroup Target, or start the program with `jetlag run`.
 

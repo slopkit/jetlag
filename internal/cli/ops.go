@@ -15,7 +15,7 @@ import (
 
 func (c *clientFlags) requireTarget() error {
 	if c.target == "" {
-		return usagef("--target is required (pid:<pid> or cgroup:<path>)")
+		return usagef("--target is required (pid:<pid>, tree:<pid> or cgroup:<path>)")
 	}
 	return nil
 }
@@ -27,7 +27,7 @@ func runShift(ctx context.Context, args []string, env Env) error {
 	offset := fs.String("offset", "", "how far ahead of real time, such as 30d, -2h or 1d12h")
 	at := fs.String("at", "", "the time the clock should show now, RFC 3339 (instead of --offset)")
 	freeze := fs.Bool("freeze", false, "stop the clock at the shifted instant")
-	mono := fs.Bool("monotonic", false, "also shift monotonic clocks (not supported yet)")
+	mono := fs.Bool("monotonic", false, "also shift the monotonic clocks (a Monotonic Shift; see docs/monotonic.md)")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return err
@@ -212,7 +212,7 @@ func formatResult(w io.Writer, res *control.Result) {
 				fmt.Fprintf(tw, "  %d\t%s\tERROR\t\t%s: %s\n", p.PID, p.Comm, p.Error.Code, firstLine(p.Error.Message))
 				continue
 			}
-			fmt.Fprintf(tw, "  %d\t%s\t%s\t%s\t%s\n", p.PID, p.Comm, p.Mode, offsetCell(p), p.Time.Format(time.RFC3339))
+			fmt.Fprintf(tw, "  %d\t%s\t%s\t%s\t%s\n", p.PID, p.Comm, modeCell(p), offsetCell(p), p.Time.Format(time.RFC3339))
 		}
 		tw.Flush()
 	}
@@ -222,6 +222,13 @@ func formatResult(w io.Writer, res *control.Result) {
 	for _, m := range res.Warnings {
 		fmt.Fprintf(w, "  warning: %s\n", m)
 	}
+}
+
+func modeCell(p control.ProcessState) string {
+	if p.Monotonic {
+		return string(p.Mode) + "+mono"
+	}
+	return string(p.Mode)
 }
 
 func offsetCell(p control.ProcessState) string {

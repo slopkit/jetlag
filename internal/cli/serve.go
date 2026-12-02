@@ -58,12 +58,16 @@ func (s *serverFlags) listener(env Env) (net.Listener, string, error) {
 }
 
 // serveAPI serves svc on ln until ctx ends.
-func serveAPI(ctx context.Context, ln net.Listener, token string, svc *control.Service, interval time.Duration, env Env) error {
+// ctl answers the requests; svc, when set, is the Service whose reconciler
+// runs alongside (the gateway has none).
+func serveAPI(ctx context.Context, ln net.Listener, token string, ctl control.Controller, svc *control.Service, interval time.Duration, env Env) error {
 	srv := &http.Server{
-		Handler:           (&api.Server{Controller: svc, Token: token, Version: Version}).Handler(),
+		Handler:           (&api.Server{Controller: ctl, Token: token, Version: Version}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	go svc.RunReconciler(ctx, interval)
+	if svc != nil {
+		go svc.RunReconciler(ctx, interval)
+	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
 	fmt.Fprintf(env.Stderr, "jetlag: listening on http://%s\n", ln.Addr())
@@ -86,8 +90,10 @@ func newLocalService(env Env) *control.Service {
 
 func runServe(ctx context.Context, args []string, env Env) error {
 	var sf serverFlags
+	var kf kubeFlags
 	fs := newFlags("serve", env)
 	sf.bind(fs, env, "127.0.0.1:7420")
+	kf.bind(fs, env)
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return err
@@ -104,7 +110,18 @@ func runServe(ctx context.Context, args []string, env Env) error {
 	}
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	return serveAPI(ctx, ln, token, newLocalService(env), sf.interval, env)
+	if kf.gateway {
+		gw, err := kf.newGateway(env, token)
+		if err != nil {
+			return err
+		}
+		return serveAPI(ctx, ln, token, gw, nil, sf.interval, env)
+	}
+	svc := newLocalService(env)
+	if err := kf.attach(svc, env); err != nil {
+		return err
+	}
+	return serveAPI(ctx, ln, token, svc, svc, sf.interval, env)
 }
 
 // forwardedSignals are relayed to the command run starts. SIGINT is not: a
@@ -118,12 +135,16 @@ var forwardedSignals = []os.Signal{syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQ
 func runRun(ctx context.Context, args []string, env Env) (int, error) {
 	var sf serverFlags
 	var offset, at string
-	var freeze bool
+	var freeze, monotonic, noFollow bool
+	var kf kubeFlags
 	fs := newFlags("run", env)
 	sf.bind(fs, env, "")
+	kf.bind(fs, env)
 	fs.StringVar(&offset, "offset", "", "start the command this far ahead of real time, such as 30d")
 	fs.StringVar(&at, "at", "", "start the command with this time on its clock, RFC 3339 (instead of --offset)")
 	fs.BoolVar(&freeze, "freeze", false, "start the clock frozen")
+	fs.BoolVar(&monotonic, "monotonic", false, "also shift the monotonic clocks (a Monotonic Shift; see docs/monotonic.md)")
+	fs.BoolVar(&noFollow, "no-follow", false, "shift only the command itself, not the processes it starts")
 	// Flags end at the first argument that is not one, so the command's own
 	// flags (jetlag run -- sh -c ...) are left alone.
 	if err := fs.Parse(args); err != nil {
@@ -142,6 +163,9 @@ func runRun(ctx context.Context, args []string, env Env) (int, error) {
 	if freeze && offset == "" && at == "" {
 		return 0, usagef("--freeze needs --offset or --at")
 	}
+	if monotonic && offset == "" && at == "" && sf.listen == "" {
+		return 0, usagef("--monotonic needs --offset or --at")
+	}
 	now := time.Now()
 	var want *clock.Desired
 	switch {
@@ -150,18 +174,18 @@ func runRun(ctx context.Context, args []string, env Env) (int, error) {
 		if err != nil {
 			return 0, usagef("%v", err)
 		}
-		want = &clock.Desired{Offset: d}
+		want = &clock.Desired{Offset: d, Monotonic: monotonic}
 		if freeze {
-			want = &clock.Desired{Frozen: true, At: now.Add(d)}
+			want = &clock.Desired{Frozen: true, At: now.Add(d), Monotonic: monotonic}
 		}
 	case at != "":
 		t, err := time.Parse(time.RFC3339Nano, at)
 		if err != nil {
 			return 0, usagef("--at: want an RFC 3339 time such as 2030-01-01T00:00:00Z")
 		}
-		want = &clock.Desired{Offset: t.Sub(now)}
+		want = &clock.Desired{Offset: t.Sub(now), Monotonic: monotonic}
 		if freeze {
-			want = &clock.Desired{Frozen: true, At: t}
+			want = &clock.Desired{Frozen: true, At: t, Monotonic: monotonic}
 		}
 	}
 
@@ -182,8 +206,16 @@ func runRun(ctx context.Context, args []string, env Env) (int, error) {
 	sigs := make(chan os.Signal, 16)
 	signal.Notify(sigs, append([]os.Signal{os.Interrupt}, forwardedSignals...)...)
 	defer signal.Stop(sigs)
+	// A command with nothing to shift and no API needs no tracing. With an API
+	// the shift comes later, so the command is injected (at real time) now, to
+	// follow what it starts.
+	follow := !noFollow && (want != nil || ln != nil)
+	if follow && want == nil {
+		want = &clock.Desired{}
+	}
+	var tree clock.Tree
 	if want != nil {
-		err = clock.Epochd{}.Start(cmd, *want)
+		tree, err = clock.Epochd{}.Start(cmd, *want, follow)
 	} else {
 		err = cmd.Start()
 	}
@@ -197,16 +229,30 @@ func runRun(ctx context.Context, args []string, env Env) (int, error) {
 	served := make(chan error, 1)
 	if ln != nil {
 		svc := newLocalService(env)
+		if err := kf.attach(svc, env); err != nil {
+			_ = cmd.Process.Kill()
+			return 0, err
+		}
 		svc.Child = cmd.Process.Pid
-		go func() { served <- serveAPI(serveCtx, ln, token, svc, sf.interval, env) }()
+		go func() { served <- serveAPI(serveCtx, ln, token, svc, svc, sf.interval, env) }()
 	}
 
 	// Reap the child only once it is dead, never while the API may be using
-	// ptrace on it: see waitForExit.
-	done := make(chan error, 1)
+	// ptrace on it: see waitForExit. A followed command is reaped by its
+	// tracer, which reports the exit code; if following stopped first (a Reset
+	// of the tree), the command is waited for as usual.
+	done := make(chan int, 1)
 	go func() {
+		if tree != nil {
+			<-tree.Done()
+			if code, ok := tree.Exit(); ok {
+				_ = cmd.Wait() // only releases the pipes; the tracer reaped the process
+				done <- code
+				return
+			}
+		}
 		waitForExit(cmd.Process.Pid)
-		done <- cmd.Wait()
+		done <- exitCode(cmd.Wait())
 	}()
 	for {
 		select {
@@ -220,12 +266,15 @@ func runRun(ctx context.Context, args []string, env Env) (int, error) {
 			_ = cmd.Process.Kill()
 			<-done
 			return 0, fmt.Errorf("API server stopped: %w", err)
-		case waitErr := <-done:
+		case code := <-done:
+			if tree != nil {
+				_ = tree.Stop()
+			}
 			stopServe()
 			if ln != nil {
 				<-served
 			}
-			return exitCode(waitErr), nil
+			return code, nil
 		}
 	}
 }

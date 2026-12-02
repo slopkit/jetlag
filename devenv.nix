@@ -1,4 +1,4 @@
-{ pkgs, ... }:
+{ pkgs, config, ... }:
 {
   # Jetlag wraps epochd (Go) and adds slopkit packaging.
   languages.go.enable = true;
@@ -12,6 +12,9 @@
   ];
 
   enterShell = ''
+    # go.mod replaces epochd with third_party/epochd: the pinned module plus
+    # patches/epochd/*.patch. Needs network the first time.
+    ${config.devenv.root}/scripts/epochd.sh
     echo "slopkit/jetlag dev shell"
   '';
 }

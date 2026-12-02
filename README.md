@@ -2,7 +2,7 @@
 
 Shifts the clock that running processes see, without restarting them. It wraps [epochd](https://github.com/bkaznowski/epochd), which patches the vDSO of a running process, so static Go and Rust binaries and Postgres are covered.
 
-Vocabulary: [CONTEXT.md](CONTEXT.md). Decisions: [docs/adr/](docs/adr/). HTTP API: [docs/api.md](docs/api.md). What we send upstream: [docs/upstream.md](docs/upstream.md). Developed inside the [stack-hunt](https://gitlab.techtailors.net/slopkit/stack-hunt) pot stack.
+Vocabulary: [CONTEXT.md](CONTEXT.md). Decisions: [docs/adr/](docs/adr/). HTTP API: [docs/api.md](docs/api.md). What we send upstream: [docs/upstream.md](docs/upstream.md), with PR drafts in [docs/upstream/](docs/upstream/). Developed inside the [stack-hunt](https://gitlab.techtailors.net/slopkit/stack-hunt) pot stack.
 
 Linux x86-64 only (epochd's limit). Jetlag is for Controlled Environments: it can change the time of any process it can reach.
 
@@ -13,14 +13,17 @@ devenv shell
 go build -o bin/jetlag ./cmd/jetlag
 ```
 
+Jetlag builds against epochd `v0.8.1` plus three patches kept in [`patches/epochd/`](patches/epochd/) (Monotonic Shift, Reset that uninstalls, following children). `scripts/epochd.sh` applies them into `third_party/epochd`, which `go.mod` replaces epochd with; the dev shell runs it on entry (the first run needs network). See the [ADR](docs/adr/2026-12-02-patch-epochd-adr.md).
+
 ## Usage
 
-A **Target** is `pid:<pid>` or `cgroup:<path>` (absolute under `/sys/fs/cgroup`, or relative to it). An **Offset** is like `30d`, `-2h`, `1d12h`, `90m`.
+A **Target** is `pid:<pid>`, `tree:<pid>` (the process and everything descended from it), `k8s:<namespace>/<label-selector>` ([Kubernetes](docs/kubernetes.md), [Push add-on](docs/push.md)) or `cgroup:<path>` (absolute under `/sys/fs/cgroup`, or relative to it). An **Offset** is like `30d`, `-2h`, `1d12h`, `90m`.
 
 ```sh
 jetlag resolve --target cgroup:/app.slice      # dry run: which processes would be shifted
 jetlag shift   --target pid:4242 --offset 30d  # 30 days ahead, still running
 jetlag shift   --target pid:4242 --at 2030-01-01T00:00:00Z --freeze
+jetlag shift   --target tree:4242 --offset 30d --monotonic   # monotonic clocks too, see docs/monotonic.md
 jetlag freeze  --target pid:4242               # stop where it is now (or --at TIME)
 jetlag advance --target pid:4242 1h            # move the clock (frozen or running) by 1h
 jetlag unfreeze --target pid:4242              # run again from the frozen instant
@@ -37,7 +40,7 @@ pid:458848: 1 process
 
 Add `--json` for machine output. Exit codes: `0` ok, `1` failed (for some or all processes), `2` wrong usage.
 
-There is no state to keep: each process holds its own shift, so any `jetlag` can `status`, `advance` or `reset` what another one shifted. A **Monotonic Shift** (`--monotonic`) is refused as unsupported: epochd does not move `CLOCK_MONOTONIC`.
+There is no state to keep: each process holds its own shift, so any `jetlag` can `status`, `advance` or `reset` what another one shifted. A **Monotonic Shift** (`--monotonic`) also moves `CLOCK_MONOTONIC` and `CLOCK_BOOTTIME`. It is opt-in and has sharp edges: read [docs/monotonic.md](docs/monotonic.md).
 
 ### Start a program already shifted
 
@@ -55,7 +58,7 @@ curl -s -X POST http://127.0.0.1:7420/v1/shift -H 'Content-Type: application/jso
 jetlag status --server http://127.0.0.1:7420 --target child
 ```
 
-Only the program itself is shifted, not processes it starts, so run the program directly (`jetlag run -- target/debug/api`, not `jetlag run -- cargo run`).
+`jetlag run` follows the processes the program starts: a fork copies the shift, and a program that execs (a shell script, `cargo run`, `make`) is shifted again from its first instruction. So `jetlag run --offset 30d -- cargo run` shifts the program cargo starts. `--no-follow` shifts only the command itself. With an API, `child` means the command and everything it started (`tree:<pid>`); `reset` on it ends the following and takes the Injection out of every process, and a later shift covers the processes that exist then.
 
 ### Serve the API
 

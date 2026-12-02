@@ -196,9 +196,9 @@ func TestUsageErrors(t *testing.T) {
 }
 
 func TestRequestErrorExitsNonZeroWithMessage(t *testing.T) {
-	rec := &recorder{err: &control.Error{Code: control.CodeUnsupported, Message: "Monotonic Shift is not supported yet"}}
+	rec := &recorder{err: &control.Error{Code: control.CodeUnsupported, Message: "nothing to shift here"}}
 	r := invoke(t, rec, nil, "shift", "--target", "pid:7", "--offset", "1d", "--monotonic")
-	if r.code != 1 || !strings.Contains(r.stderr, "Monotonic Shift is not supported yet") {
+	if r.code != 1 || !strings.Contains(r.stderr, "nothing to shift here") {
 		t.Errorf("code %d stderr %q", r.code, r.stderr)
 	}
 }
