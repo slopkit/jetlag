@@ -53,7 +53,7 @@ Usage:
   jetlag run     [--offset D] [--listen ADDR] -- CMD [ARGS...]    start CMD on a shifted clock
   jetlag version
 
-A Target T is pid:<pid> or cgroup:<path>. An Offset D is like 30d, -2h, 1d12h.
+A Target T is pid:<pid>, tree:<pid> (a process and its descendants) or cgroup:<path>. An Offset D is like 30d, -2h, 1d12h.
 Operations run in this process, or against a server with --server URL
 (or JETLAG_URL). Run "jetlag <command> -h" for flags.
 
@@ -175,7 +175,7 @@ type clientFlags struct {
 
 func (c *clientFlags) bind(fs *flag.FlagSet, env Env, needTarget bool) {
 	if needTarget {
-		fs.StringVar(&c.target, "target", "", "Target: pid:<pid> or cgroup:<path> (required)")
+		fs.StringVar(&c.target, "target", "", "Target: pid:<pid>, tree:<pid> or cgroup:<path> (required)")
 	}
 	fs.StringVar(&c.server, "server", env.Getenv("JETLAG_URL"), "Jetlag server URL; without it the operation runs in this process (env JETLAG_URL)")
 	fs.StringVar(&c.tokenFile, "token-file", env.Getenv("JETLAG_TOKEN_FILE"), "file holding the server's bearer token (env JETLAG_TOKEN_FILE, or JETLAG_TOKEN)")

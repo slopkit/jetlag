@@ -8,3 +8,4 @@ Accepted ADRs for SlopKit Jetlag. Vocabulary: [`../../CONTEXT.md`](../../CONTEXT
 | [2026-12-01](./2026-12-01-ask-the-process-adr.md) | Keep no state: ask the process, and reconcile cgroup Targets |
 | [2026-12-01](./2026-12-01-ptrace-privilege-adr.md) | Jetlag works on its own descendants, or with CAP_SYS_PTRACE |
 | [2026-12-01](./2026-12-01-api-access-adr.md) | The Jetlag API is loopback-only unless it has a token |
+| [2026-12-02](./2026-12-02-patch-epochd-adr.md) | Carry our epochd changes as patches against the pinned version |

@@ -1,0 +1,649 @@
+From a727f1ed82332690901d55d072e42a4c01641455 Mon Sep 17 00:00:00 2001
+From: Jetlag <jetlag@slopkit.invalid>
+Date: Wed, 2 Dec 2026 23:34:58 +0100
+Subject: [PATCH 3/3] inject: Follower keeps a command and its descendants on
+ the fake clock
+
+faketimectl run --track has a watch loop in package main. Move the idea into
+pkg/inject as a library type so other programs can use it: Follow starts a
+command with its state set before it runs, registers forked children with
+their parent's state, re-injects after exec before the new program runs, and
+offers Set per process (each process has its own copy of the state), Pids,
+Wait (the Follower reaps the root's exit status), Stop and Reset (stop, then
+uninstall from every followed process).
+
+It also handles a child that reports its first stop before its parent
+reports the fork. faketimectl is not changed.
+---
+ pkg/inject/follow.go      | 352 ++++++++++++++++++++++++++++++++++++++
+ pkg/inject/follow_test.go | 234 +++++++++++++++++++++++++
+ pkg/inject/state.go       |   9 +
+ 3 files changed, 595 insertions(+)
+ create mode 100644 pkg/inject/follow.go
+ create mode 100644 pkg/inject/follow_test.go
+
+diff --git a/pkg/inject/follow.go b/pkg/inject/follow.go
+new file mode 100644
+index 0000000..3478abe
+--- /dev/null
++++ b/pkg/inject/follow.go
+@@ -0,0 +1,352 @@
++//go:build linux
++
++package inject
++
++import (
++	"errors"
++	"fmt"
++	"os/exec"
++	"sort"
++	"sync"
++	"syscall"
++	"time"
++
++	"github.com/bkaznowski/epochd/pkg/procmem"
++	"github.com/bkaznowski/epochd/pkg/trampoline"
++	"golang.org/x/sys/unix"
++)
++
++// ErrNotFollowed is returned by Follower.Set for a pid that is not (or is no
++// longer) one of the processes the Follower tracks.
++var ErrNotFollowed = errors.New("inject: the process is not followed")
++
++// Follower keeps a command and everything it starts on a fake clock, with no
++// moment in which a new process reads real time.
++//
++// It keeps ptrace attached to every process of the tree (set up with
++// PTRACE_O_TRACEFORK, _TRACEVFORK and _TRACEEXEC) and reacts to the events:
++//
++//   - fork and vfork: the child has copied its parent's hooks (they are mapped
++//     at the same addresses) and is registered with the parent's current State
++//     before it first runs. No /proc sweep is involved.
++//   - exec: the new program has a new address space without the hooks, so it is
++//     injected again with the State the process had, before it runs any
++//     instruction.
++//
++// Each process has its own copy of the state, so changing the clock of the tree
++// takes a call per process: Set, for every pid in Pids. A child forked later
++// inherits whatever its parent holds at that moment.
++//
++// The Follower reaps the exit statuses of the processes it traces, including
++// the root's, so use Wait instead of exec.Cmd.Wait while it runs. Once it has
++// stopped without seeing the root exit, exec.Cmd.Wait works as usual.
++type Follower struct {
++	tr   *procmem.Tracer
++	root int
++
++	mu    sync.Mutex
++	procs map[int]*followed
++
++	stop     chan struct{}
++	stopOnce sync.Once
++	loopDone chan struct{}
++
++	rootDone   chan struct{}
++	rootStatus syscall.WaitStatus
++	rootReaped bool
++	loopErr    error
++}
++
++type followed struct {
++	h  *Handle
++	st State
++}
++
++// Follow starts cmd with its clock set to st and follows the processes it
++// starts. cmd must not have been started; Follow sets SysProcAttr.Ptrace and
++// starts it on the Tracer's own OS thread, like InjectAtTimeFollowChild.
++// Call Stop when done. No privilege is needed beyond starting a child.
++func Follow(cmd *exec.Cmd, st State) (*Follower, error) {
++	ts, err := stateAt(st, time.Now())
++	if err != nil {
++		return nil, err
++	}
++	if cmd.SysProcAttr == nil {
++		cmd.SysProcAttr = &syscall.SysProcAttr{}
++	}
++	cmd.SysProcAttr.Ptrace = true
++
++	tr := procmem.NewTracer()
++	pid, err := tr.StartAndFollowChild(cmd)
++	if err != nil {
++		tr.Close()
++		return nil, fmt.Errorf("inject: StartAndFollowChild: %w", err)
++	}
++	fail := func(err error) (*Follower, error) {
++		tr.Detach() //nolint:errcheck
++		tr.Close()
++		if cmd.Process != nil {
++			cmd.Process.Kill() //nolint:errcheck
++		}
++		return nil, err
++	}
++	info, err := vdsoLocate(pid)
++	if err != nil {
++		return fail(err)
++	}
++	// The child is stopped at its exec: write the whole state, Monotonic Shift
++	// included, before it runs.
++	h, err := injectWithTracer(tr, pid, info, ts.Sec, ts.Nsec, ts.Mask)
++	if err != nil {
++		return fail(err)
++	}
++	if err := h.writeFull(ts); err != nil {
++		return fail(err)
++	}
++	if err := tr.SetOptions(unix.PTRACE_O_TRACEFORK | unix.PTRACE_O_TRACEVFORK | unix.PTRACE_O_TRACEEXEC); err != nil {
++		return fail(fmt.Errorf("inject: SetOptions: %w", err))
++	}
++	if err := tr.Cont(0); err != nil {
++		return fail(fmt.Errorf("inject: Cont: %w", err))
++	}
++	f := &Follower{
++		tr: tr, root: pid,
++		procs:    map[int]*followed{pid: {h: h, st: st}},
++		stop:     make(chan struct{}),
++		loopDone: make(chan struct{}),
++		rootDone: make(chan struct{}),
++	}
++	go f.loop()
++	return f, nil
++}
++
++// Root is the pid of the command Follow started.
++func (f *Follower) Root() int { return f.root }
++
++// Pids lists the processes currently followed, lowest first.
++func (f *Follower) Pids() []int {
++	f.mu.Lock()
++	defer f.mu.Unlock()
++	pids := make([]int, 0, len(f.procs))
++	for pid := range f.procs {
++		pids = append(pids, pid)
++	}
++	sort.Ints(pids)
++	return pids
++}
++
++// Has reports whether pid is followed.
++func (f *Follower) Has(pid int) bool {
++	f.mu.Lock()
++	defer f.mu.Unlock()
++	_, ok := f.procs[pid]
++	return ok
++}
++
++// State returns the State last set for pid.
++func (f *Follower) State(pid int) (State, bool) {
++	f.mu.Lock()
++	defer f.mu.Unlock()
++	p, ok := f.procs[pid]
++	if !ok {
++		return State{}, false
++	}
++	return p.st, true
++}
++
++// Set changes the clock of one followed process. A later exec of that process,
++// and children it forks from now on, get st.
++func (f *Follower) Set(pid int, st State) error {
++	f.mu.Lock()
++	defer f.mu.Unlock()
++	p, ok := f.procs[pid]
++	if !ok {
++		return ErrNotFollowed
++	}
++	if err := p.h.SetState(st); err != nil {
++		return err
++	}
++	p.st = st
++	return nil
++}
++
++// Wait blocks until the root command has exited or the Follower has stopped,
++// whichever comes first. If the Follower itself reaped the root it returns its
++// wait status and true. If it stopped first (Stop, Reset, or an error), the
++// root was not reaped: it may still be running, and it is the caller's to wait
++// for as usual.
++func (f *Follower) Wait() (status syscall.WaitStatus, reaped bool) {
++	<-f.rootDone
++	return f.rootStatus, f.rootReaped
++}
++
++// Done is closed when the root command has exited or the Follower has stopped.
++func (f *Follower) Done() <-chan struct{} { return f.rootDone }
++
++// Err returns the error that ended the event loop early, if any.
++func (f *Follower) Err() error {
++	<-f.loopDone
++	return f.loopErr
++}
++
++// Stop ends the event loop and detaches from every process. The processes keep
++// running with the hooks and clock they have; children they start later are not
++// followed. Stop may be called more than once.
++func (f *Follower) Stop() error {
++	f.stopOnce.Do(func() { close(f.stop) })
++	<-f.loopDone
++	return f.loopErr
++}
++
++// Reset stops following and then uninstalls the hooks from every process that
++// was followed, so the tree reads the kernel's clock again. It returns the
++// first failure but tries every process. Processes that have exited are fine.
++func (f *Follower) Reset() error {
++	if err := f.Stop(); err != nil {
++		return err
++	}
++	var first error
++	for _, pid := range f.Pids() {
++		if _, err := Reset(pid); err != nil && first == nil {
++			first = fmt.Errorf("pid %d: %w", pid, err)
++		}
++	}
++	f.mu.Lock()
++	f.procs = map[int]*followed{}
++	f.mu.Unlock()
++	return first
++}
++
++const followOptions = unix.PTRACE_O_TRACEFORK | unix.PTRACE_O_TRACEVFORK | unix.PTRACE_O_TRACEEXEC
++
++func (f *Follower) loop() {
++	defer close(f.loopDone)
++	defer func() {
++		select {
++		case <-f.rootDone:
++		default:
++			close(f.rootDone)
++		}
++	}()
++	// A child can report its first stop before its parent reports the fork.
++	earlyStop := map[int]bool{}
++	pendingStop := map[int]bool{}
++	defer func() {
++		f.mu.Lock()
++		pids := make([]int, 0, len(f.procs))
++		for pid := range f.procs {
++			pids = append(pids, pid)
++		}
++		f.mu.Unlock()
++		f.tr.DetachAll(pids) //nolint:errcheck
++		f.tr.Close()
++	}()
++
++	for {
++		select {
++		case <-f.stop:
++			return
++		default:
++		}
++		pid, ws, err := f.tr.WaitAnyNonBlocking()
++		if err != nil {
++			if errors.Is(err, syscall.ECHILD) {
++				return
++			}
++			f.loopErr = fmt.Errorf("inject: follow: %w", err)
++			return
++		}
++		if pid == 0 {
++			time.Sleep(2 * time.Millisecond)
++			continue
++		}
++		if ws.Exited() || ws.Signaled() {
++			f.mu.Lock()
++			delete(f.procs, pid)
++			f.mu.Unlock()
++			delete(pendingStop, pid)
++			delete(earlyStop, pid)
++			if pid == f.root {
++				f.rootStatus, f.rootReaped = syscall.WaitStatus(ws), true
++				close(f.rootDone)
++			}
++			continue
++		}
++		if !ws.Stopped() {
++			continue
++		}
++		event := (int(ws) >> 16) & 0xFF
++		trap := ws.StopSignal() == syscall.SIGTRAP
++		switch {
++		case trap && (event == unix.PTRACE_EVENT_FORK || event == unix.PTRACE_EVENT_VFORK):
++			f.onFork(pid, pendingStop, earlyStop)
++		case trap && event == unix.PTRACE_EVENT_EXEC:
++			f.onExec(pid)
++		case pendingStop[pid]:
++			delete(pendingStop, pid)
++			f.tr.SetOptionsPID(pid, followOptions) //nolint:errcheck
++			f.tr.ContPID(pid, 0)                   //nolint:errcheck
++		case ws.StopSignal() == syscall.SIGSTOP && !f.Has(pid):
++			// A new child whose parent's fork event is still queued.
++			earlyStop[pid] = true
++		default:
++			sig := 0
++			if !trap {
++				sig = int(ws.StopSignal())
++			}
++			f.tr.ContPID(pid, sig) //nolint:errcheck
++		}
++	}
++}
++
++// onFork registers the child of parent and resumes the parent.
++func (f *Follower) onFork(parent int, pendingStop, earlyStop map[int]bool) {
++	defer f.tr.ContPID(parent, 0) //nolint:errcheck
++	msg, err := f.tr.GetEventMsgPID(parent)
++	if err != nil {
++		return
++	}
++	child := int(msg) //nolint:gosec // a pid fits in an int
++	f.mu.Lock()
++	src := f.procs[parent]
++	if src == nil {
++		f.mu.Unlock()
++		return
++	}
++	ch := &followed{h: ChildHandle(src.h, child), st: src.st}
++	f.procs[child] = ch
++	// The child has the copy made at fork; Set may have changed the parent since.
++	ch.h.SetState(ch.st) //nolint:errcheck
++	f.mu.Unlock()
++	if earlyStop[child] {
++		delete(earlyStop, child)
++		f.tr.SetOptionsPID(child, followOptions) //nolint:errcheck
++		f.tr.ContPID(child, 0)                   //nolint:errcheck
++		return
++	}
++	pendingStop[child] = true
++}
++
++// onExec injects the new program of pid, stopped at its exec event.
++func (f *Follower) onExec(pid int) {
++	defer f.tr.ContPID(pid, 0) //nolint:errcheck
++	f.mu.Lock()
++	defer f.mu.Unlock()
++	p := f.procs[pid]
++	if p == nil {
++		return
++	}
++	ts, err := stateAt(p.st, time.Now())
++	if err != nil {
++		return
++	}
++	nh, err := reInjectAfterExec(f.tr, f.root, pid, ts.Sec, ts.Nsec, ts.Mask)
++	if err != nil {
++		delete(f.procs, pid)
++		return
++	}
++	if ts.Mask&trampoline.MaskMonotonic != 0 {
++		nh.writeFull(ts) //nolint:errcheck
++	}
++	p.h = nh
++}
+diff --git a/pkg/inject/follow_test.go b/pkg/inject/follow_test.go
+new file mode 100644
+index 0000000..a34d620
+--- /dev/null
++++ b/pkg/inject/follow_test.go
+@@ -0,0 +1,234 @@
++//go:build linux
++
++package inject
++
++import (
++	"bufio"
++	"errors"
++	"os"
++	"os/exec"
++	"strconv"
++	"strings"
++	"sync"
++	"syscall"
++	"testing"
++	"time"
++)
++
++// TestInjectHelperSpawn starts the mono-printing target (TestInjectHelperMono)
++// as a child, which is a vfork followed by an exec, and waits for it.
++func TestInjectHelperSpawn(t *testing.T) {
++	if os.Getenv(helperEnv) != "5" {
++		t.Skip()
++	}
++	exe, _ := os.Executable()
++	cmd := exec.Command(exe, "-test.run=TestInjectHelperMono", "-test.v")
++	cmd.Env = append(os.Environ(), helperEnv+"=4")
++	cmd.Stdout = os.Stdout
++	if err := cmd.Run(); err != nil {
++		os.Exit(1)
++	}
++}
++
++// lines collects the stdout lines of a followed command.
++type lines struct {
++	mu   sync.Mutex
++	last []string
++	n    int
++}
++
++func collect(t *testing.T, cmd *exec.Cmd) *lines {
++	t.Helper()
++	out, err := cmd.StdoutPipe()
++	if err != nil {
++		t.Fatal(err)
++	}
++	l := &lines{}
++	// The pipe is created before Follow starts the command; reading starts now.
++	go func() {
++		sc := bufio.NewScanner(out)
++		for sc.Scan() {
++			l.mu.Lock()
++			l.last = strings.Fields(sc.Text())
++			l.n++
++			l.mu.Unlock()
++		}
++	}()
++	return l
++}
++
++// fresh waits for a line printed after the call and returns its fields.
++func (l *lines) fresh(t *testing.T) []string {
++	t.Helper()
++	l.mu.Lock()
++	want := l.n + 3
++	l.mu.Unlock()
++	deadline := time.Now().Add(10 * time.Second)
++	for time.Now().Before(deadline) {
++		l.mu.Lock()
++		n, last := l.n, l.last
++		l.mu.Unlock()
++		if n >= want {
++			return last
++		}
++		time.Sleep(10 * time.Millisecond)
++	}
++	t.Fatal("the followed command printed nothing new")
++	return nil
++}
++
++func followOrSkip(t *testing.T, cmd *exec.Cmd, st State) *Follower {
++	t.Helper()
++	f, err := Follow(cmd, st)
++	if err != nil {
++		if errors.Is(err, syscall.EPERM) {
++			t.Skipf("ptrace not permitted here: %v", err)
++		}
++		t.Fatalf("Follow: %v", err)
++	}
++	t.Cleanup(func() { f.Stop(); cmd.Process.Kill() }) //nolint:errcheck
++	return f
++}
++
++func skewOf(t *testing.T, wallNs string) time.Duration {
++	t.Helper()
++	ns, err := strconv.ParseInt(wallNs, 10, 64)
++	if err != nil {
++		t.Fatal(err)
++	}
++	return time.Until(time.Unix(0, ns))
++}
++
++func near1(got, want, tol time.Duration) bool {
++	d := got - want
++	return d >= -tol && d <= tol
++}
++
++// A program that starts another program (fork, exec) must run the second one on
++// the fake clock from its first instruction, and Set must reach it afterwards,
++// Monotonic Shift included.
++func TestFollowReachesExecdChildren(t *testing.T) {
++	exe, _ := os.Executable()
++	cmd := exec.Command(exe, "-test.run=TestInjectHelperSpawn", "-test.v")
++	cmd.Env = append(os.Environ(), helperEnv+"=5")
++	l := collect(t, cmd)
++	f := followOrSkip(t, cmd, State{Offset: time.Hour})
++
++	f1 := l.fresh(t)
++	if len(f1) != 2 || !near1(skewOf(t, f1[0]), time.Hour, 2*time.Second) {
++		t.Fatalf("the exec'd child printed %v, want a wall clock 1h ahead", f1)
++	}
++	if m, _ := strconv.ParseInt(f1[1], 10, 64); time.Duration(m) > time.Minute {
++		t.Errorf("monotonic moved without a Monotonic Shift: %v", time.Duration(m))
++	}
++	var child int
++	for _, p := range f.Pids() {
++		if p != f.Root() {
++			child = p
++		}
++	}
++	if child == 0 {
++		t.Fatalf("the child is not followed: %v", f.Pids())
++	}
++	if err := f.Set(child, State{Offset: 5 * time.Hour, Monotonic: true}); err != nil {
++		t.Fatal(err)
++	}
++	f2 := l.fresh(t)
++	m, _ := strconv.ParseInt(f2[1], 10, 64)
++	if !near1(skewOf(t, f2[0]), 5*time.Hour, 2*time.Second) || time.Duration(m) < 5*time.Hour-time.Minute {
++		t.Errorf("after Set the child printed %v, want wall and monotonic 5h ahead", f2)
++	}
++	if err := f.Set(1<<30, State{}); !errors.Is(err, ErrNotFollowed) {
++		t.Errorf("Set of an unknown pid = %v, want ErrNotFollowed", err)
++	}
++}
++
++// A plain fork copies the parent's hooks. The child is followed, and a Set on
++// it (not on the parent) changes only its clock. Reset takes the hooks out of
++// the whole tree.
++func TestFollowReachesForkedChildrenAndResets(t *testing.T) {
++	py, err := exec.LookPath("python3")
++	if err != nil {
++		t.Skip("python3 not available")
++	}
++	script := `
++import os, sys, time
++pid = os.fork()
++if pid == 0:
++    while True:
++        print("child", int(time.time() * 1e9)); sys.stdout.flush(); time.sleep(0.03)
++os.waitpid(pid, 0)
++`
++	cmd := exec.Command(py, "-c", script)
++	l := collect(t, cmd)
++	f := followOrSkip(t, cmd, State{Offset: time.Hour})
++
++	f1 := l.fresh(t)
++	if len(f1) != 2 || f1[0] != "child" || !near1(skewOf(t, f1[1]), time.Hour, 2*time.Second) {
++		t.Fatalf("the forked child printed %v, want a wall clock 1h ahead", f1)
++	}
++	var child int
++	for _, p := range f.Pids() {
++		if p != f.Root() {
++			child = p
++		}
++	}
++	if child == 0 {
++		t.Fatalf("the forked child is not followed: %v", f.Pids())
++	}
++	if err := f.Set(child, State{Offset: 3 * time.Hour}); err != nil {
++		t.Fatal(err)
++	}
++	if f2 := l.fresh(t); !near1(skewOf(t, f2[1]), 3*time.Hour, 2*time.Second) {
++		t.Errorf("after Set the child printed %v, want +3h", f2)
++	}
++	if err := f.Reset(); err != nil {
++		t.Fatal(err)
++	}
++	if f3 := l.fresh(t); !near1(skewOf(t, f3[1]), 0, 2*time.Second) {
++		t.Errorf("after Reset the child printed %v, want real time", f3)
++	}
++	for _, p := range []int{f.Root(), child} {
++		if _, err := Adopt(p); !errors.Is(err, ErrNotInjected) {
++			t.Errorf("pid %d after Reset: Adopt = %v, want ErrNotInjected", p, err)
++		}
++	}
++}
++
++// Wait reports the root's exit status, since the Follower is the one that
++// reaps it.
++func TestFollowWaitReportsExitStatus(t *testing.T) {
++	cmd := exec.Command("sh", "-c", "sleep 0.1; exit 3")
++	f := followOrSkip(t, cmd, State{Offset: time.Hour})
++	select {
++	case <-f.Done():
++	case <-time.After(10 * time.Second):
++		t.Fatal("the command did not exit")
++	}
++	if ws, reaped := f.Wait(); !reaped || !ws.Exited() || ws.ExitStatus() != 3 {
++		t.Errorf("status %v (reaped %v), want exit 3", ws, reaped)
++	}
++	if err := f.Stop(); err != nil {
++		t.Errorf("Stop after the exit: %v", err)
++	}
++}
++
++// After Stop the root is not reaped by the Follower, so its owner waits for it
++// the usual way.
++func TestFollowStopLeavesTheRootToItsOwner(t *testing.T) {
++	cmd := exec.Command("sleep", "30")
++	f := followOrSkip(t, cmd, State{Offset: time.Hour})
++	if err := f.Stop(); err != nil {
++		t.Fatal(err)
++	}
++	if _, reaped := f.Wait(); reaped {
++		t.Error("Wait reports the root reaped after Stop")
++	}
++	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
++		t.Fatal(err)
++	}
++	var ee *exec.ExitError
++	if err := cmd.Wait(); !errors.As(err, &ee) {
++		t.Errorf("cmd.Wait = %v, want the exit error of the signalled sleep", err)
++	}
++}
+diff --git a/pkg/inject/state.go b/pkg/inject/state.go
+index d9ab6a9..5b8eba8 100644
+--- a/pkg/inject/state.go
++++ b/pkg/inject/state.go
+@@ -10,6 +10,7 @@ import (
+ 
+ 	"github.com/bkaznowski/epochd/pkg/procmem"
+ 	"github.com/bkaznowski/epochd/pkg/trampoline"
++	"github.com/bkaznowski/epochd/pkg/vdso"
+ )
+ 
+ // ErrMonotonicRange is returned when a frozen clock with a Monotonic Shift is
+@@ -153,3 +154,11 @@ func (h *Handle) State() (State, error) {
+ 	st.Monotonic = ts.Mask&trampoline.MaskMonotonic != 0
+ 	return st, nil
+ }
++
++func vdsoLocate(pid int) (*vdso.VDSOInfo, error) {
++	info, err := vdso.Locate(pid)
++	if err != nil {
++		return nil, fmt.Errorf("inject: vdso.Locate: %w", err)
++	}
++	return info, nil
++}
+-- 
+2.55.0
+

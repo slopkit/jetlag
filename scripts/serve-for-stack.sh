@@ -12,11 +12,30 @@ bin_dir=${JETLAG_BIN_DIR:-${DEVENV_STATE:-$repo/.devenv/state}/jetlag}
 bin=$bin_dir/jetlag
 mkdir -p "$bin_dir"
 
+# The build needs third_party/epochd (the patched epochd, see
+# scripts/epochd.sh) inside the source tree. When the tree is read-only (a Nix
+# store path, which is what the stack profile's flake input is), build from a
+# writable copy next to the binary.
+rebuild=no
+src=$repo
+if [ ! -w "$repo" ]; then
+  src=$bin_dir/src
+  if [ "$(cat "$src/.source" 2>/dev/null || true)" != "$repo" ]; then
+    chmod -R u+w "$src" 2>/dev/null || true
+    rm -rf "$src"
+    mkdir -p "$src"
+    cp -r --no-preserve=mode "$repo/." "$src/"
+    echo "$repo" > "$src/.source"
+    rebuild=yes
+  fi
+fi
+(cd "$src" && bash scripts/epochd.sh)
+
 # Rebuild only when the sources changed: a rebuild replaces the file and
 # drops any capability set on it with setcap.
-if [ ! -x "$bin" ] || [ -n "$(find "$repo/cmd" "$repo/internal" "$repo/go.mod" "$repo/go.sum" -type f -newer "$bin" -print -quit)" ]; then
+if [ "$rebuild" = yes ] || [ ! -x "$bin" ] || [ -n "$(find "$src/cmd" "$src/internal" "$src/patches" "$src/go.mod" "$src/go.sum" -type f -newer "$bin" -print -quit)" ]; then
   echo "jetlag: building $bin" >&2
-  (cd "$repo" && go build -o "$bin" ./cmd/jetlag)
+  (cd "$src" && go build -o "$bin" ./cmd/jetlag)
 fi
 
 privileged=no

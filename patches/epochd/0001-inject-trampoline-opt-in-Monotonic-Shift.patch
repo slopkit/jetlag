@@ -1,0 +1,1030 @@
+From 12b5239ae2705aaadab45714375202837d1067e9 Mon Sep 17 00:00:00 2001
+From: Jetlag <jetlag@slopkit.invalid>
+Date: Wed, 2 Dec 2026 23:32:11 +0100
+Subject: [PATCH 1/3] inject, trampoline: opt-in Monotonic Shift
+
+Add mask bit 2 (MaskMonotonic). With it set, the trampoline's
+clock_gettime also moves CLOCK_MONOTONIC, _RAW, _COARSE and CLOCK_BOOTTIME
+by the offset the wall clock has. In frozen mode the monotonic clocks keep
+running, shifted by whole seconds kept in the state's last four bytes (they
+were padding), so the 32-byte state layout and the preload library are
+unchanged.
+
+inject gets State, Inject, InjectFollowChild, Handle.SetState and
+Handle.State, so a caller can ask for the shift and read it back.
+SetTime and Freeze keep their meaning and turn the shift off.
+faketimectl inject and run take --monotonic.
+---
+ FUTURE.md                            |   4 +
+ README.md                            |  16 ++-
+ cmd/faketimectl/cmds_inject.go       |  11 +-
+ cmd/faketimectl/cmds_run.go          |  11 +-
+ cmd/faketimectl/cmds_run_test.go     |  12 ++
+ cmd/faketimectl/main.go              |   8 +-
+ pkg/inject/inject.go                 |   8 +-
+ pkg/inject/state.go                  | 155 +++++++++++++++++++++
+ pkg/inject/state_test.go             | 200 +++++++++++++++++++++++++++
+ pkg/trampoline/behavior_test.go      | 129 +++++++++++++++++
+ pkg/trampoline/offsets_generated.go  |   6 +-
+ pkg/trampoline/src/trampoline.c      |  55 ++++++--
+ pkg/trampoline/trampoline.bin        | Bin 640 -> 928 bytes
+ pkg/trampoline/trampoline.elf        | Bin 5368 -> 5656 bytes
+ pkg/trampoline/trampoline.go         |  41 +++++-
+ pkg/trampoline/trampoline.src.sha256 |   2 +-
+ pkg/trampoline/trampoline_test.go    |  27 ++++
+ 17 files changed, 654 insertions(+), 31 deletions(-)
+ create mode 100644 pkg/inject/state.go
+ create mode 100644 pkg/inject/state_test.go
+
+diff --git a/FUTURE.md b/FUTURE.md
+index aa36595..4fcf034 100644
+--- a/FUTURE.md
++++ b/FUTURE.md
+@@ -139,6 +139,10 @@ replica B returns 404.
+ 
+ ## `CLOCK_MONOTONIC` interception
+ 
++> **Status: done** as an opt-in (`inject.State{Monotonic: true}`, mask bit 2, `faketimectl --monotonic`).
++> Frozen mode keeps the monotonic clocks running, shifted by whole seconds kept in the state's last
++> four bytes. The text below is the original analysis.
++
+ **What it unlocks**: shifting time for applications that measure elapsed time
+ with `CLOCK_MONOTONIC` — timeouts, rate limiters, cache TTLs, and anything
+ that uses `time.Since` in Go (which uses `CLOCK_MONOTONIC` internally).
+diff --git a/README.md b/README.md
+index bf4f1d2..1378c50 100644
+--- a/README.md
++++ b/README.md
+@@ -749,13 +749,15 @@ err = session.Advance(24 * time.Hour)
+   different payload and a different JMP patch strategy (AArch64 `B` has only a 26-bit
+   offset; you'd need an indirect branch via a scratch register instead).
+ 
+-- **Wall clock only — `CLOCK_MONOTONIC` and `CLOCK_BOOTTIME` are not intercepted.**
+-  `clock_gettime`, `gettimeofday`, and `time` (all wall-clock reads) are all patched, and
+-  `clock_gettime` additionally covers `CLOCK_REALTIME_COARSE`. Monotonic/boottime clock IDs
+-  deliberately pass through unchanged, so internal timeout/latency logic in the target
+-  process (e.g. PostgreSQL's `statement_timeout`, lock waits) keeps seeing real elapsed
+-  time — shifting them would be surprising (see `FUTURE.md` for a design sketch if you want
+-  this as an opt-in).
++- **Wall clock only, unless you opt in to a Monotonic Shift.** `clock_gettime`, `gettimeofday`, and
++  `time` (all wall-clock reads) are patched, and `clock_gettime` additionally covers
++  `CLOCK_REALTIME_COARSE`. Monotonic clock IDs pass through unchanged by default, so internal
++  timeout/latency logic in the target process (e.g. PostgreSQL's `statement_timeout`, lock waits)
++  keeps seeing real elapsed time. `inject.State{Monotonic: true}` (`faketimectl inject|run
++  --monotonic`) also moves `CLOCK_MONOTONIC`, `_RAW`, `_COARSE` and `CLOCK_BOOTTIME` by the same
++  offset. Take care: a timer armed before the shift fires at once, and one armed while shifted waits
++  for the whole shift when the hooks are uninstalled (Go runtime timers do this), so restart the
++  process rather than undo a Monotonic Shift. A frozen wall clock never freezes the monotonic clocks.
+ 
+ - **No teardown in v1.** There is no `Uninstall` that restores the original vDSO bytes.
+   Calling `SetTime(time.Now())` effectively resets the clock to real time, which is
+diff --git a/cmd/faketimectl/cmds_inject.go b/cmd/faketimectl/cmds_inject.go
+index 968e6ae..53b4037 100644
+--- a/cmd/faketimectl/cmds_inject.go
++++ b/cmd/faketimectl/cmds_inject.go
+@@ -16,6 +16,7 @@ func cmdInject(args []string) error {
+ 	pid := fs.Int("pid", 0, "target process `PID` (required)")
+ 	timeStr := fs.String("time", "", "fake time in RFC3339, e.g. 2030-01-01T00:00:00Z (required)")
+ 	freeze := fs.Bool("freeze", false, "freeze clock at --time (clock does not advance)")
++	monotonic := fs.Bool("monotonic", false, "also shift CLOCK_MONOTONIC, CLOCK_MONOTONIC_RAW, CLOCK_MONOTONIC_COARSE and CLOCK_BOOTTIME (Monotonic Shift)")
+ 	if err := fs.Parse(args); err != nil {
+ 		return err
+ 	}
+@@ -31,9 +32,12 @@ func cmdInject(args []string) error {
+ 	}
+ 
+ 	var h *inject.Handle
+-	if *freeze {
++	switch {
++	case *monotonic:
++		h, err = inject.Inject(*pid, inject.State{Frozen: *freeze, At: target, Offset: time.Until(target), Monotonic: true})
++	case *freeze:
+ 		h, err = inject.InjectFrozen(*pid, target)
+-	} else {
++	default:
+ 		h, err = inject.InjectAtTime(*pid, target)
+ 	}
+ 	if err != nil {
+@@ -44,6 +48,9 @@ func cmdInject(args []string) error {
+ 	if *freeze {
+ 		mode = "frozen"
+ 	}
++	if *monotonic {
++		mode += ", monotonic"
++	}
+ 	fmt.Fprintf(stdout, "pid %d: clock set to %s (%s, state=0x%x)\n",
+ 		h.PID, target.Format(time.RFC3339), mode, h.StateAddr)
+ 	return nil
+diff --git a/cmd/faketimectl/cmds_run.go b/cmd/faketimectl/cmds_run.go
+index 3421f89..f3109cd 100644
+--- a/cmd/faketimectl/cmds_run.go
++++ b/cmd/faketimectl/cmds_run.go
+@@ -80,6 +80,7 @@ func cmdRun(args []string) error {
+ 	fs.SetOutput(stderr)
+ 	timeStr := fs.String("time", "", "fake time in RFC3339, e.g. 2030-01-01T00:00:00Z (required)")
+ 	freeze := fs.Bool("freeze", false, "freeze clock at --time (clock does not advance)")
++	monotonic := fs.Bool("monotonic", false, "also shift the monotonic clocks (Monotonic Shift; vdso mode only, not with --track yet)")
+ 	track := fs.Bool("track", false, "track forked children and re-inject after exec() (vdso mode only; preload mode always covers children)")
+ 	modeName := fs.String("mode", modeVDSO, "how to fake the clock: "+modeVDSO+" (ptrace + vDSO patch; works on any binary, including Go and static ones) "+
+ 		"or "+modePreload+" (LD_PRELOAD; no ptrace, children inherit it, but dynamically linked non-Go binaries only)")
+@@ -101,6 +102,9 @@ func cmdRun(args []string) error {
+ 	if err != nil {
+ 		return fmt.Errorf("run: --time: %v", err)
+ 	}
++	if *monotonic && (*modeName == modePreload || *track) {
++		return fmt.Errorf("run: --monotonic needs --mode=%s and cannot be combined with --track", modeVDSO)
++	}
+ 	if *modeName == modePreload {
+ 		return runPreload(cmdArgs, target, *freeze)
+ 	}
+@@ -129,9 +133,12 @@ func cmdRun(args []string) error {
+ 			h, tr, err = inject.InjectAtTimeFollowChildKeepTracer(cmd, target)
+ 		}
+ 	} else {
+-		if *freeze {
++		switch {
++		case *monotonic:
++			h, err = inject.InjectFollowChild(cmd, inject.State{Frozen: *freeze, At: target, Offset: time.Until(target), Monotonic: true})
++		case *freeze:
+ 			h, err = inject.InjectFrozenFollowChild(cmd, target)
+-		} else {
++		default:
+ 			h, err = inject.InjectAtTimeFollowChild(cmd, target)
+ 		}
+ 	}
+diff --git a/cmd/faketimectl/cmds_run_test.go b/cmd/faketimectl/cmds_run_test.go
+index a5c489e..c50beeb 100644
+--- a/cmd/faketimectl/cmds_run_test.go
++++ b/cmd/faketimectl/cmds_run_test.go
+@@ -278,3 +278,15 @@ func TestRunPreloadDoesNotWarnWhenLoaded(t *testing.T) {
+ 		t.Errorf("unexpected warning: %q", logs.String())
+ 	}
+ }
++
++func TestRunMonotonicNeedsVDSOWithoutTrack(t *testing.T) {
++	captureStderr(t)
++	for _, args := range [][]string{
++		{"run", "--monotonic", "--mode=preload", "--time=2030-01-01T00:00:00Z", "--", "true"},
++		{"run", "--monotonic", "--track", "--time=2030-01-01T00:00:00Z", "--", "true"},
++	} {
++		if err := run(args); err == nil || !strings.Contains(err.Error(), "--monotonic") {
++			t.Errorf("run(%v) = %v, want an error about --monotonic", args, err)
++		}
++	}
++}
+diff --git a/cmd/faketimectl/main.go b/cmd/faketimectl/main.go
+index 839a3f4..a7c9e0d 100644
+--- a/cmd/faketimectl/main.go
++++ b/cmd/faketimectl/main.go
+@@ -19,9 +19,9 @@
+ //
+ // Local injection subcommands (Linux only, requires CAP_SYS_PTRACE or root):
+ //
+-//	inject   --pid=PID --time=RFC3339
++//	inject   --pid=PID --time=RFC3339 [--freeze] [--monotonic]
+ //	reset    --pid=PID
+-//	run      --time=RFC3339 [--freeze] [--track] [--mode=vdso|preload] [--] COMMAND [ARGS]
++//	run      --time=RFC3339 [--freeze] [--monotonic] [--track] [--mode=vdso|preload] [--] COMMAND [ARGS]
+ package main
+ 
+ import (
+@@ -92,9 +92,9 @@ Controller subcommands (require --url flag or EPOCHD_URL environment variable):
+   resolve  --namespace=NS --selector=SEL
+ 
+ Local injection subcommands (Linux only, requires CAP_SYS_PTRACE or root):
+-  inject   --pid=PID --time=RFC3339 [--freeze]
++  inject   --pid=PID --time=RFC3339 [--freeze] [--monotonic]
+   reset    --pid=PID
+-  run      --time=RFC3339 [--freeze] [--track] [--mode=vdso|preload] [--] COMMAND [ARGS]
++  run      --time=RFC3339 [--freeze] [--monotonic] [--track] [--mode=vdso|preload] [--] COMMAND [ARGS]
+            --mode=vdso (default) uses ptrace and works on any binary, including Go and static ones.
+            --mode=preload uses LD_PRELOAD: no ptrace or privileges, and children inherit the clock,
+            but only for dynamically linked non-Go binaries.`
+diff --git a/pkg/inject/inject.go b/pkg/inject/inject.go
+index b56d108..1bad30b 100644
+--- a/pkg/inject/inject.go
++++ b/pkg/inject/inject.go
+@@ -605,6 +605,11 @@ func Adopt(pid int) (*Handle, error) {
+ // writeState writes new trampoline state via process_vm_writev without stopping
+ // the target process. mask controls advancing vs freeze mode.
+ func (h *Handle) writeState(sec, nsec int64, mask uint64) error {
++	return h.writeFull(trampoline.State{Sec: sec, Nsec: nsec, Mask: mask})
++}
++
++// writeFull is writeState for the whole state struct. st.Generation is ignored.
++func (h *Handle) writeFull(st trampoline.State) error {
+ 	h.mu.Lock()
+ 	defer h.mu.Unlock()
+ 	if h.uninstalled {
+@@ -614,7 +619,8 @@ func (h *Handle) writeState(sec, nsec int64, mask uint64) error {
+ 		return err
+ 	}
+ 	h.gen++
+-	encoded := trampoline.EncodeState(sec, nsec, mask, h.gen)
++	st.Generation = h.gen
++	encoded := st.Encode()
+ 	if _, err := procmem.WriteMem(h.PID, h.StateAddr, encoded); err != nil {
+ 		h.gen-- // revert so the next call retries with the same generation
+ 		return fmt.Errorf("inject: writeState: %w", err)
+diff --git a/pkg/inject/state.go b/pkg/inject/state.go
+new file mode 100644
+index 0000000..d9ab6a9
+--- /dev/null
++++ b/pkg/inject/state.go
+@@ -0,0 +1,155 @@
++//go:build linux
++
++package inject
++
++import (
++	"errors"
++	"fmt"
++	"os/exec"
++	"time"
++
++	"github.com/bkaznowski/epochd/pkg/procmem"
++	"github.com/bkaznowski/epochd/pkg/trampoline"
++)
++
++// ErrMonotonicRange is returned when a frozen clock with a Monotonic Shift is
++// more than about 68 years from real time: the monotonic offset of a frozen
++// clock is kept as 32-bit whole seconds.
++var ErrMonotonicRange = errors.New("inject: a frozen clock with a Monotonic Shift must be within 68 years of real time")
++
++// State is the clock a process sees. It is what Inject and Handle.SetState take
++// and Handle.State returns, and it is the only way to ask for a Monotonic Shift.
++//
++// A Monotonic Shift moves CLOCK_MONOTONIC, CLOCK_MONOTONIC_RAW,
++// CLOCK_MONOTONIC_COARSE and CLOCK_BOOTTIME by the same amount as the wall
++// clock, so a process that measures elapsed time sees a deadline arrive when
++// the wall clock does. It is off by default because it is surprising: a
++// timer armed before the shift fires at once when the clock moves forward, and
++// one armed while shifted waits for the whole shift when the hooks are later
++// uninstalled (Go's runtime timers do), so prefer to restart a process rather
++// than undo a Monotonic Shift.
++//
++// A frozen wall clock does not freeze the monotonic clocks, because every
++// timeout in the process would then hang. With a Monotonic Shift they keep
++// running at the real rate, shifted by the same amount the wall clock was ahead
++// of real time when the state was written (whole seconds).
++type State struct {
++	// Frozen stops the wall clock at At. Otherwise it runs, Offset ahead of
++	// real time.
++	Frozen bool
++	// Offset is how far ahead of real time the wall clock is (not frozen).
++	Offset time.Duration
++	// At is the instant the wall clock is stopped at (frozen).
++	At time.Time
++	// Monotonic asks for a Monotonic Shift.
++	Monotonic bool
++}
++
++// stateAt converts st to the trampoline's state struct, as of real time now.
++func stateAt(st State, now time.Time) (trampoline.State, error) {
++	var ts trampoline.State
++	if st.Frozen {
++		ts.Sec, ts.Nsec, ts.Mask = st.At.Unix(), int64(st.At.Nanosecond()), trampoline.MaskFrozen
++		if st.Monotonic {
++			secs := int64(st.At.Sub(now) / time.Second)
++			if secs != int64(int32(secs)) {
++				return ts, ErrMonotonicRange
++			}
++			ts.Mask |= trampoline.MaskMonotonic
++			ts.MonoFrozenSec = int32(secs)
++		}
++		return ts, nil
++	}
++	ts.Sec, ts.Nsec = int64(st.Offset/time.Second), int64(st.Offset%time.Second)
++	ts.Mask = trampoline.MaskEnabled
++	if st.Monotonic {
++		ts.Mask |= trampoline.MaskMonotonic
++	}
++	return ts, nil
++}
++
++// Inject injects the hooks into pid and sets its clock to st, like InjectAtTime
++// and InjectFrozen. With st.Monotonic the process reads unshifted monotonic
++// clocks until a second write, right after the injection, turns the Monotonic
++// Shift on.
++func Inject(pid int, st State) (*Handle, error) {
++	now := time.Now()
++	ts, err := stateAt(st, now)
++	if err != nil {
++		return nil, err
++	}
++	h, err := injectCore(pid, ts.Sec, ts.Nsec, ts.Mask&^trampoline.MaskMonotonic)
++	if err != nil {
++		return nil, err
++	}
++	return h, h.finishMonotonic(st)
++}
++
++// InjectFollowChild is Inject for a command it starts itself, like
++// InjectAtTimeFollowChild: cmd must have SysProcAttr.Ptrace set and must not
++// have been started. The program runs none of its own code before the clock is
++// set, Monotonic Shift included.
++func InjectFollowChild(cmd *exec.Cmd, st State) (*Handle, error) {
++	ts, err := stateAt(st, time.Now())
++	if err != nil {
++		return nil, err
++	}
++	h, err := injectFollowChild(cmd, ts.Sec, ts.Nsec, ts.Mask&^trampoline.MaskMonotonic)
++	if err != nil {
++		return nil, err
++	}
++	return h, h.finishMonotonic(st)
++}
++
++// finishMonotonic writes the Monotonic Shift of st after an injection, while
++// the process is still stopped (follow child) or only a moment after the wall
++// clock was set.
++func (h *Handle) finishMonotonic(st State) error {
++	if !st.Monotonic {
++		return nil
++	}
++	return h.SetState(st)
++}
++
++// SetState sets the clock of the process to st. SetTime and Freeze are
++// SetState without a Monotonic Shift: they turn one off.
++func (h *Handle) SetState(st State) error {
++	ts, err := stateAt(st, time.Now())
++	if err != nil {
++		return err
++	}
++	return h.writeFull(ts)
++}
++
++// State reads the clock the process currently has from its memory. A clock that
++// is not shifted at all has the zero State.
++func (h *Handle) State() (State, error) {
++	h.mu.Lock()
++	defer h.mu.Unlock()
++	if h.uninstalled {
++		return State{}, ErrUninstalled
++	}
++	if err := h.verifyTrampoline(); err != nil {
++		return State{}, err
++	}
++	buf := make([]byte, trampoline.StateSize)
++	if _, err := procmem.ReadMem(h.PID, h.StateAddr, buf); err != nil {
++		return State{}, fmt.Errorf("inject: reading the state: %w", err)
++	}
++	ts, err := trampoline.DecodeFullState(buf)
++	if err != nil {
++		return State{}, err
++	}
++	var st State
++	switch {
++	case ts.Mask&trampoline.MaskEnabled == 0:
++		return State{}, nil
++	case ts.Mask&(trampoline.MaskFrozen&^trampoline.MaskEnabled) != 0:
++		st.Frozen = true
++		st.At = time.Unix(ts.Sec, ts.Nsec).UTC()
++	default:
++		st.Offset = time.Duration(ts.Sec)*time.Second + time.Duration(ts.Nsec)
++	}
++	st.Monotonic = ts.Mask&trampoline.MaskMonotonic != 0
++	return st, nil
++}
+diff --git a/pkg/inject/state_test.go b/pkg/inject/state_test.go
+new file mode 100644
+index 0000000..c214e8f
+--- /dev/null
++++ b/pkg/inject/state_test.go
+@@ -0,0 +1,200 @@
++//go:build linux
++
++package inject
++
++import (
++	"bufio"
++	"errors"
++	"fmt"
++	"os"
++	"os/exec"
++	"strconv"
++	"strings"
++	"syscall"
++	"testing"
++	"time"
++)
++
++// TestInjectHelperMono is a target that prints the wall clock and the monotonic
++// time since it started, as "<wall unix ns> <monotonic ns>". It sleeps with the
++// nanosleep system call: a Go runtime timer armed on a shifted monotonic clock
++// would not survive the shift being taken away again.
++func TestInjectHelperMono(t *testing.T) {
++	if os.Getenv(helperEnv) != "4" {
++		t.Skip()
++	}
++	start := time.Now()
++	for {
++		fmt.Println(time.Now().UnixNano(), time.Since(start).Nanoseconds())
++		ts := syscall.Timespec{Nsec: 20_000_000}
++		syscall.Nanosleep(&ts, nil) //nolint:errcheck
++	}
++}
++
++type monoReading struct {
++	wall time.Time
++	mono time.Duration
++}
++
++type monoChild struct {
++	cmd *exec.Cmd
++	sc  *bufio.Scanner
++}
++
++func startMonoChild(t *testing.T) *monoChild {
++	t.Helper()
++	exe, err := os.Executable()
++	if err != nil {
++		t.Fatal(err)
++	}
++	cmd := exec.Command(exe, "-test.run=TestInjectHelperMono", "-test.v")
++	cmd.Env = append(os.Environ(), helperEnv+"=4")
++	out, err := cmd.StdoutPipe()
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := cmd.Start(); err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() }) //nolint:errcheck
++	c := &monoChild{cmd: cmd, sc: bufio.NewScanner(out)}
++	c.next(t)
++	return c
++}
++
++// next returns the next reading the child prints.
++func (c *monoChild) next(t *testing.T) monoReading {
++	t.Helper()
++	for i := 0; i < 500 && c.sc.Scan(); i++ {
++		f := strings.Fields(c.sc.Text())
++		if len(f) != 2 {
++			continue
++		}
++		w, e1 := strconv.ParseInt(f[0], 10, 64)
++		m, e2 := strconv.ParseInt(f[1], 10, 64)
++		if e1 == nil && e2 == nil {
++			return monoReading{wall: time.Unix(0, w), mono: time.Duration(m)}
++		}
++	}
++	t.Fatal("the target stopped printing")
++	return monoReading{}
++}
++
++// fresh skips the lines printed before a change took effect.
++func (c *monoChild) fresh(t *testing.T) monoReading {
++	t.Helper()
++	c.next(t)
++	c.next(t)
++	return c.next(t)
++}
++
++func injectStateOrSkip(t *testing.T, pid int, st State) *Handle {
++	t.Helper()
++	h, err := Inject(pid, st)
++	if err != nil {
++		if errors.Is(err, syscall.EPERM) {
++			t.Skipf("ptrace not permitted here: %v", err)
++		}
++		t.Fatalf("Inject: %v", err)
++	}
++	return h
++}
++
++// A shift without the opt-in leaves the monotonic clock alone. With it, the
++// monotonic clock (Go's time.Since) moves by the same amount, and SetState
++// without it takes the Monotonic Shift away again. Uninstall ends both.
++func TestMonotonicShiftEndToEnd(t *testing.T) {
++	const day = 24 * time.Hour
++	c := startMonoChild(t)
++	pid := c.cmd.Process.Pid
++
++	h := injectStateOrSkip(t, pid, State{Offset: day})
++	r := c.fresh(t)
++	if d := time.Until(r.wall) - day; d < -2*time.Second || d > 2*time.Second {
++		t.Fatalf("wall clock skew %v, want about +24h", time.Until(r.wall))
++	}
++	if r.mono > time.Minute {
++		t.Errorf("monotonic moved to %v without a Monotonic Shift", r.mono)
++	}
++
++	if err := h.SetState(State{Offset: day, Monotonic: true}); err != nil {
++		t.Fatal(err)
++	}
++	r = c.fresh(t)
++	if r.mono < day-time.Minute || r.mono > day+time.Minute {
++		t.Errorf("monotonic = %v with a Monotonic Shift of 24h", r.mono)
++	}
++	if st, err := h.State(); err != nil || !st.Monotonic || st.Frozen || st.Offset < day-time.Second || st.Offset > day+time.Second {
++		t.Errorf("State() = %+v, %v", st, err)
++	}
++
++	// SetTime is wall-only, so it ends the Monotonic Shift.
++	if err := h.SetTime(time.Now().Add(day)); err != nil {
++		t.Fatal(err)
++	}
++	if r = c.fresh(t); r.mono > time.Minute {
++		t.Errorf("monotonic = %v after SetTime, want unshifted", r.mono)
++	}
++
++	if err := h.SetState(State{Offset: 3 * day, Monotonic: true}); err != nil {
++		t.Fatal(err)
++	}
++	if r = c.fresh(t); r.mono < 3*day-time.Minute {
++		t.Errorf("monotonic = %v after a 72h shift", r.mono)
++	}
++	if err := h.Uninstall(); err != nil {
++		t.Fatal(err)
++	}
++	r = c.fresh(t)
++	if r.mono > time.Minute || time.Until(r.wall) > 2*time.Second || time.Until(r.wall) < -2*time.Second {
++		t.Errorf("after Uninstall: wall skew %v, monotonic %v", time.Until(r.wall), r.mono)
++	}
++}
++
++// A frozen wall clock with a Monotonic Shift: the wall clock is exactly the
++// frozen instant while the monotonic clock is shifted and keeps running.
++func TestMonotonicShiftFrozen(t *testing.T) {
++	c := startMonoChild(t)
++	at := time.Now().Add(2 * time.Hour).Truncate(time.Millisecond)
++	injectStateOrSkip(t, c.cmd.Process.Pid, State{Frozen: true, At: at, Monotonic: true})
++
++	r1 := c.fresh(t)
++	if !r1.wall.Equal(at) {
++		t.Errorf("frozen wall clock = %v, want %v", r1.wall, at)
++	}
++	if r1.mono < 2*time.Hour-time.Minute || r1.mono > 2*time.Hour+time.Minute {
++		t.Errorf("monotonic = %v, want about 2h", r1.mono)
++	}
++	r2 := c.fresh(t)
++	if !r2.wall.Equal(at) || r2.mono <= r1.mono {
++		t.Errorf("wall %v mono %v then wall %v mono %v: the wall clock must stay and monotonic must advance", r1.wall, r1.mono, r2.wall, r2.mono)
++	}
++}
++
++func TestStateReadBack(t *testing.T) {
++	c := startMonoChild(t)
++	pid := c.cmd.Process.Pid
++	at := time.Unix(1_900_000_000, 123_000_000).UTC()
++	h := injectStateOrSkip(t, pid, State{Frozen: true, At: at})
++	if st, err := h.State(); err != nil || !st.Frozen || !st.At.Equal(at) || st.Monotonic {
++		t.Fatalf("frozen: %+v, %v", st, err)
++	}
++	if err := h.SetState(State{Offset: -90 * time.Minute, Monotonic: true}); err != nil {
++		t.Fatal(err)
++	}
++	if st, err := h.State(); err != nil || st.Frozen || st.Offset != -90*time.Minute || !st.Monotonic {
++		t.Fatalf("advancing: %+v, %v", st, err)
++	}
++	if err := h.Uninstall(); err != nil {
++		t.Fatal(err)
++	}
++	if _, err := h.State(); !errors.Is(err, ErrUninstalled) {
++		t.Errorf("State after Uninstall = %v, want ErrUninstalled", err)
++	}
++}
++
++func TestMonotonicFrozenOutOfRange(t *testing.T) {
++	if _, err := stateAt(State{Frozen: true, At: time.Now().AddDate(100, 0, 0), Monotonic: true}, time.Now()); !errors.Is(err, ErrMonotonicRange) {
++		t.Errorf("a clock frozen 100 years ahead with a Monotonic Shift = %v, want ErrMonotonicRange", err)
++	}
++}
+diff --git a/pkg/trampoline/behavior_test.go b/pkg/trampoline/behavior_test.go
+index 6d5c417..b319f03 100644
+--- a/pkg/trampoline/behavior_test.go
++++ b/pkg/trampoline/behavior_test.go
+@@ -301,3 +301,132 @@ func TestHooksGettimeofdayPassesTimezoneThrough(t *testing.T) {
+ 		})
+ 	}
+ }
++
++// monoClocks are the clocks a Monotonic Shift moves.
++var monoClocks = []struct {
++	name string
++	id   int
++}{
++	{"CLOCK_MONOTONIC", 1},
++	{"CLOCK_MONOTONIC_RAW", 4},
++	{"CLOCK_MONOTONIC_COARSE", 6},
++	{"CLOCK_BOOTTIME", 7},
++}
++
++// realClock reads clock id through the kernel, past the hooks.
++func realClock(t *testing.T, id int) time.Duration {
++	t.Helper()
++	var ts unix.Timespec
++	if err := unix.ClockGettime(int32(id), &ts); err != nil {
++		t.Fatal(err)
++	}
++	return time.Duration(ts.Sec)*time.Second + time.Duration(ts.Nsec)
++}
++
++func (h *hooks) clockDuration(id int) time.Duration {
++	h.t.Helper()
++	if rc := h.clockGettime(id, bufOffset); rc != 0 {
++		h.t.Fatalf("clock_gettime(%d) returned %d", id, rc)
++	}
++	sec, nsec := h.pair(bufOffset)
++	return time.Duration(sec)*time.Second + time.Duration(nsec)
++}
++
++// With the Monotonic Shift bit set, every monotonic clock gets the offset the
++// wall clock gets, and the wall clock keeps moving as before.
++func TestHooksMonotonicShiftAdvancing(t *testing.T) {
++	h := newHooks(t)
++	const offset = 36*time.Hour + 500*time.Millisecond
++	h.setState(int64(offset/time.Second), int64(offset%time.Second), MaskEnabled|MaskMonotonic)
++	for _, c := range monoClocks {
++		real := realClock(t, c.id)
++		got := h.clockDuration(c.id)
++		// COARSE clocks tick every few milliseconds, so allow for that.
++		if d := got - (real + offset); d < -20*time.Millisecond || d > time.Second {
++			t.Errorf("%s = %v, want about real %v + %v", c.name, got, real, offset)
++		}
++	}
++	before := realNow(t)
++	h.clockGettime(clockRealtime, bufOffset)
++	sec, nsec := h.pair(bufOffset)
++	if got := time.Unix(sec, nsec); !near(got, before.Add(offset), time.Second) {
++		t.Errorf("wall clock = %v, want ~%v", got, before.Add(offset))
++	}
++}
++
++// A negative offset must borrow across the second boundary correctly.
++func TestHooksMonotonicShiftNegativeOffset(t *testing.T) {
++	h := newHooks(t)
++	const offset = -90*time.Second - 700*time.Millisecond
++	h.setState(int64(offset/time.Second), int64(offset%time.Second), MaskEnabled|MaskMonotonic)
++	for i := 0; i < 100; i++ {
++		real := realClock(t, clockMonotonic)
++		if real < 2*time.Minute {
++			t.Skip("the machine booted less than two minutes ago")
++		}
++		if d := h.clockDuration(clockMonotonic) - (real + offset); d < -20*time.Millisecond || d > 200*time.Millisecond {
++			t.Fatalf("monotonic with a negative offset is off by %v", d)
++		}
++	}
++}
++
++// In frozen mode only the wall clock stops. The monotonic clocks keep running
++// and carry the whole seconds in the state's last field.
++func TestHooksMonotonicShiftFrozen(t *testing.T) {
++	h := newHooks(t)
++	const sec, nsec = 1_900_000_000, 250_000_000
++	const mono = 2 * time.Hour
++	copy(h.mem[StateOffset:], State{Sec: sec, Nsec: nsec, Mask: MaskFrozen | MaskMonotonic,
++		MonoFrozenSec: int32(mono / time.Second)}.Encode())
++
++	h.clockGettime(clockRealtime, bufOffset)
++	if gs, gn := h.pair(bufOffset); gs != sec || gn != nsec {
++		t.Errorf("frozen wall clock = (%d,%d), want (%d,%d)", gs, gn, int64(sec), int64(nsec))
++	}
++	first := h.clockDuration(clockMonotonic)
++	if want := realClock(t, clockMonotonic) + mono; first < want-time.Second || first > want+time.Second {
++		t.Errorf("monotonic in frozen mode = %v, want about %v", first, want)
++	}
++	time.Sleep(20 * time.Millisecond)
++	if second := h.clockDuration(clockMonotonic); second-first < 15*time.Millisecond {
++		t.Errorf("monotonic did not keep running while the wall clock was frozen: %v then %v", first, second)
++	}
++}
++
++// Without the bit, or with the hooks disabled, nothing monotonic moves, and
++// other clock ids (here CLOCK_TAI, 11) are never touched.
++func TestHooksMonotonicShiftOnlyWhenAsked(t *testing.T) {
++	for _, c := range []struct {
++		name string
++		mask uint64
++	}{
++		{"bit off", MaskEnabled},
++		{"disabled with the bit set", MaskMonotonic},
++		{"frozen, bit off", MaskFrozen},
++	} {
++		t.Run(c.name, func(t *testing.T) {
++			h := newHooks(t)
++			h.setState(1_000_000, 0, c.mask)
++			real := realClock(t, clockMonotonic)
++			if d := h.clockDuration(clockMonotonic) - real; d < 0 || d > time.Second {
++				t.Errorf("monotonic moved by %v", d)
++			}
++		})
++	}
++	h := newHooks(t)
++	h.setState(1_000_000, 0, MaskEnabled|MaskMonotonic)
++	const clockTAI = 11
++	real := realClock(t, clockTAI)
++	if d := h.clockDuration(clockTAI) - real; d < 0 || d > time.Second {
++		t.Errorf("CLOCK_TAI moved by %v", d)
++	}
++}
++
++// The hooked call reports the kernel's error and leaves memory alone.
++func TestHooksMonotonicShiftPropagatesErrors(t *testing.T) {
++	h := newHooks(t)
++	h.setState(500, 250_000_000, MaskEnabled|MaskMonotonic)
++	if rc := int32(callasm.Call(h.addr(ClockGettimeEntryOffset), clockMonotonic, 0)); rc != -int32(unix.EFAULT) {
++		t.Errorf("clock_gettime(MONOTONIC, NULL) = %d, want -EFAULT", rc)
++	}
++}
+diff --git a/pkg/trampoline/offsets_generated.go b/pkg/trampoline/offsets_generated.go
+index db4953d..f00a410 100644
+--- a/pkg/trampoline/offsets_generated.go
++++ b/pkg/trampoline/offsets_generated.go
+@@ -8,9 +8,9 @@ package trampoline
+ // target for a vDSO function as (trampoline page base) + (its EntryOffset).
+ const (
+ 	ClockGettimeEntryOffset = 0
+-	GettimeofdayEntryOffset = 176
+-	TimeEntryOffset         = 432
++	GettimeofdayEntryOffset = 368
++	TimeEntryOffset         = 656
+ 
+ 	// StateOffset is the byte offset of the state struct within Payload.
+-	StateOffset = 608
++	StateOffset = 896
+ )
+diff --git a/pkg/trampoline/src/trampoline.c b/pkg/trampoline/src/trampoline.c
+index a6bcbab..9f1757b 100644
+--- a/pkg/trampoline/src/trampoline.c
++++ b/pkg/trampoline/src/trampoline.c
+@@ -28,8 +28,12 @@
+  *                             frozen:    the absolute tv_nsec to return
+  *   +16  uint64 enabled_mask  bit 0 = interception enabled
+  *                             bit 1 = freeze mode (no real read at all)
++ *                             bit 2 = Monotonic Shift: also move the monotonic
++ *                                     clocks (see clock_gettime_entry)
+  *   +24  uint32 generation    bumped on every SetTime/Freeze, for observability
+- *   +28  uint32 _pad
++ *   +28  int32  mono_frozen_sec
++ *                             frozen mode with bit 2: whole seconds added to
++ *                             the real monotonic clocks, which keep running
+  *
+  * Error handling: a hooked function returns what the real vDSO function
+  * would -- 0 on success, a negative errno on failure -- so a caller probing an
+@@ -44,10 +48,15 @@
+ #define SYS_time          201
+ 
+ #define CLOCK_REALTIME        0
++#define CLOCK_MONOTONIC       1
++#define CLOCK_MONOTONIC_RAW   4
+ #define CLOCK_REALTIME_COARSE 5
++#define CLOCK_MONOTONIC_COARSE 6
++#define CLOCK_BOOTTIME        7
+ 
+-#define MASK_ENABLED 1u
+-#define MASK_FROZEN  2u
++#define MASK_ENABLED   1u
++#define MASK_FROZEN    2u
++#define MASK_MONOTONIC 4u
+ 
+ #define NS_PER_SEC 1000000000LL
+ #define US_PER_SEC 1000000LL
+@@ -67,7 +76,7 @@ struct state {
+     int64_t  offset_nsec;
+     uint64_t enabled_mask;
+     uint32_t generation;
+-    uint32_t _pad;
++    int32_t  mono_frozen_sec;
+ };
+ 
+ /* Kept in its own linker section so link.ld can place it last. `volatile`
+@@ -112,17 +121,45 @@ static inline void normalize(int64_t *sec, int64_t *frac, int64_t unit)
+     }
+ }
+ 
++static inline int is_monotonic(int clk_id)
++{
++    return clk_id == CLOCK_MONOTONIC || clk_id == CLOCK_MONOTONIC_RAW ||
++           clk_id == CLOCK_MONOTONIC_COARSE || clk_id == CLOCK_BOOTTIME;
++}
++
+ /* clock_gettime(clockid_t clk_id, struct timespec *tp)
+  *
+- * Intercepts CLOCK_REALTIME and CLOCK_REALTIME_COARSE only; every other
+- * clk_id (CLOCK_MONOTONIC and friends) passes straight through so a target's
+- * internal timeout/latency logic keeps seeing real elapsed time. Advancing
+- * mode reads the real clock with the caller's own clk_id, so COARSE stays
+- * coarse.
++ * Intercepts CLOCK_REALTIME and CLOCK_REALTIME_COARSE. The monotonic clocks
++ * (CLOCK_MONOTONIC, _RAW, _COARSE and CLOCK_BOOTTIME) pass straight through,
++ * so a target's internal timeout/latency logic keeps seeing real elapsed time,
++ * unless the Monotonic Shift bit is set in the mask: then they read the real
++ * clock plus the same offset the wall clock has (advancing mode) or plus
++ * mono_frozen_sec whole seconds (frozen mode, where the monotonic clocks keep
++ * running; freezing them would hang every timeout). Every other clk_id passes
++ * through. Advancing mode reads the real clock with the caller's own clk_id,
++ * so COARSE stays coarse.
+  */
+ __attribute__((section(".tramp_text.clock_gettime"), used))
+ int clock_gettime_entry(int clk_id, struct timespec *tp)
+ {
++    if (is_monotonic(clk_id)) {
++        uint64_t m = g_state.enabled_mask;
++        long rc = raw_syscall2(SYS_clock_gettime, clk_id, (long)tp);
++        if (rc || (m & (MASK_ENABLED | MASK_MONOTONIC)) != (MASK_ENABLED | MASK_MONOTONIC))
++            return (int)rc;
++        int64_t sec, nsec;
++        if (m & MASK_FROZEN) {
++            sec  = tp->tv_sec + g_state.mono_frozen_sec;
++            nsec = tp->tv_nsec;
++        } else {
++            sec  = tp->tv_sec + g_state.offset_sec;
++            nsec = tp->tv_nsec + g_state.offset_nsec;
++        }
++        normalize(&sec, &nsec, NS_PER_SEC);
++        tp->tv_sec  = sec;
++        tp->tv_nsec = nsec;
++        return 0;
++    }
+     if (clk_id != CLOCK_REALTIME && clk_id != CLOCK_REALTIME_COARSE)
+         return (int)raw_syscall2(SYS_clock_gettime, clk_id, (long)tp);
+ 
+diff --git a/pkg/trampoline/trampoline.bin b/pkg/trampoline/trampoline.bin
+index bd6df786afd470b0a71dbc5017d29a3ce44f71cb..35b80a2ffd237384afdee5484daef1570709fad8 100644
+GIT binary patch
+literal 928
+zcmZqv&(7ceo`Hd3$0Y^^1`qzlKZ<ocx<yNw85lbM?|8z%z`)Py(R!ei+oSWM$M=iP
+z4_QlU3@;g;H2h}x-_`K;;nx2poX!7P`CC_mw0E=GFf%Z$VB~Mv!oa|=f~m9s#gJnj
+z-C`cyZX6!WqAbh|3?9s^tRTwv|H)a_{CzV)Cg?Jpnq}?Le2CGbQ_Q2&jl=K&vTbP-
+znjbNFbn}4>;cuA$(vU2Am5G7DgYnes?fmi%3?ALAD?$8DHji%B<zN=NA^h?#3=AI0
+zFyEn?4|gxJFuy#5N9zHP-VU(idaM3>@Oz%{;P<%h(Rt!!@c;k+)Aab|TNpsVqgzxH
+zWGgeP7Kmaz^->m1o>h_w5=0NdLB!wM2@3rLSV;4??gV+O^*?{h1`uP%`R~Dxm(D(-
+z;L*+R!OVMxk%7UZ+w?4m`u@)2;6HnhgTL54G(UMThjVx|{<3%CXW;Lj2h!Pk$)mT)
+z!HJ*2qqh*`;zJ(%9_Ktd4|#O*dvu1Qg)H3tt^Z4&dUUg<fGp_dO$AY%>>dbLe1GY2
+z@Ta}u0f@Dyz$PK32h?D5VAuii7^*NR{2O0^oz{Gi@n!b^|Nr6kcmDF|w*AJyz~J!h
+zI3s_{9tH-6=I2Z$>K@&!7a+dkZ<!8abTXkD3Jw3}Hxl4v>(TiPoN`NKcbo((zs}F<
+z(R@S#RTG0pH;al#w~q>k2QzB{NF6h8A&BZc@6lVp=yCA9y@%!xkH(+inCJIB=Fxho
+dWQRv56Q)rR`%#T|U_e-oECWg@*fArTFaWbQK`j6P
+
+literal 640
+zcmZquUn0`{pS6VFBl-W1CkzY>{H%xh<sBG2x>*C67#LPCmONX*R2qno^=Lg%!gV-}
+zU%rI_1U$M$C7BpN%B4UQvm1v8vzUkN|C6(<>x?~g8BWcz_GmuD=+WuMVR*o!Q|vIm
+zd;>%u>qABc29HiQk8alcU=~QlVUN}Wm6tqNA^Ki1zCM<w2eXP_-UV#YPDYTs_**tI
+zFfgoOD$U)I0Cu)V>jD1OwG0dl9<BfRTb6(r-MqCRlbQKFcAfto{CMf?BMKhfriCD}
+z&JP|3|Ji$df8}xT7rTe%ClBUu4v)rP_D=i^b=4k?uN<8C89bT~GJ16KyMi1Z&f(H|
+z;BeXm5U2Hj$tRC)Rz;9G-MmU53SoXHyGQ2<kApu!X1jDAfEa(uqcfZX9IjBuI(8m_
+zm<MCPJn7MTsj}On@esuRmy9o~|NsAw2!jb8oxeP~ZMQKnFgScW&RF8n{G6#o*rS_u
+z3dp~$mrC?KI++gh%QJX1zmWjPr$^^AepXPV>FziQQqy^zpVg!Jhy*AKT^JZ(@qv&$
+z3=3yRkn(O`ClJN#qr&0A%%bAadETS9fYIaNdwUPfA0CZA!4bvpd(5NtQppOBPA0I?
+Lpa{l+8PUW6!obP+
+
+diff --git a/pkg/trampoline/trampoline.elf b/pkg/trampoline/trampoline.elf
+index bc5c1eb27139aa35d626f23bd70d199f573fe6b9..27c483ef50997acf33e7bc5c9607b126b9729ab3 100644
+GIT binary patch
+literal 5656
+zcmb<-^>JfjWMqH=CI&kO1doBi0V**=1j=9liCHi(F*q==F|dNwvV)`qKm;aUzzh+C
+z(F{;^flo_P*dS6wkx*?!sU1}`8UmvsFd71*Aut*OqaiRF0;3@?8UmvsFd71*Aut*O
+zqalDA0?q%~`P<(!Ffi=6#K6Gd!N2%Nv5rT#Xel!TL+Ae;PZ$^&_*p$#50r9ybYArM
+zezEx>Ye|jaCBu`3-wgk|8s0wK`oDy;`9CXv>uQkpZdMy+28I=k{4HA;7#LPCl@_2F
+za?GP!%%j_l!-H9rg_(iDgPD~TMA`m7Im?>AZzjkDU4~P$tUa0!F?w{0d33sQ7#={j
+zEp0;cBPNe-K9C{&EfYW*l0~mFF)(;Ao_f8VU*3ViqnmXlh~LTP(apLX%tAMWU*3g*
+z!6O;wJ5=-G?nM^nmuK*3J>b#X0d`z()qf9u&l4W}9@jlOPrMBN|NnoQ9>07GIAA@x
+zMKwXTGP7!dD8^GSWzpnWC7B>W^bj0G{H>j!&`*GcG=J+(khfa@^S5jOF?O8)9{hOe
+z>>~;u-TWTRyk{607(BX7&w{A$?>r9vv-ddoi`_%>lLvD+hezWtdnbMd{{DF&ovoKV
+zdYc@a_!&HU3qdYE<iYQ8&ZF~?M<>5WXE<8O!rkBczvQV$H){&Wf^Oba5Y@@<fpEq5
+zmmUXy+8Z8#SbGX=5>k3V4K@dc9T1P93WLJG@fFx<%?BA@X8-^HA8vo=FOP29Z=g}8
+zZ^s$=TlO$8Ff>1BDpB|7X1xIM6@SZg5Tla`)lg{oH@}epCtHusXW*1uBD>=xSow8+
+zR*&W*5~!LOJi1v_Ji2{UI6RnH3qb0ac?&^Q=XsCb0!EL6@9jM_e|R+h1jjtT?=g?o
+zOC>uzI+-wyg4mC0yaNNma%35BQo%|fkG)}402KtOV`2FCAIgPOd<+Z>j0{W+4bX8n
+z1*nV>0|SE)10%x(CWyc@2*n@<6)yl8$iToL0i`ve;!tG_X;5*7lA^@ig8ZD!yi~np
+zhV=O2lEji!hV;~ulFZ!H{IrzB%J|g0lA=n6<edEE?0BdIRE$BdxH7jSF^NI1xTFX|
+zXTVq`sTCy*dMSw|i7+cEqNTy%z`%ep#t0oqEQ5v*%o3<DjLV=1)eln!3(p2&h!R-1
+zLU;@e=zLIcL4z8m1WYf0>IaowAORKz1_qEF93T!T{Gl`_R2<5MQwGp+SX;OVgaNV-
+U!h(>3IP~X2^{Yda!AW%e0C<OXwg3PC
+
+delta 760
+zcmbQC^Fwoj22+LbL@hI}1||kDXkglyHI2W%^?!*-^MBS7evjn;JDxBwFz~Y;=9hP1
+z@aSd@WMW`g!C3Na1ygAtLe``8Knd63G=BLOurVIpqLNGuAmvgZirJ0BgIUbO_W#LQ
+z)^)}nx(uggS$i}eV)W>A<1jqn(J6MAU%mmP(W9I7AtM7ry+<dTM>p$zMg|6mlEWUY
+z2P!XlutGGxVtjopO%G-lzq||Brk#u+hw-;;WME)e!Bm>NBLVDgkJbbHt!o(=7(814
+z^S3MkF}itcK_)Zvd+a*@J^1m`*+&#Sx=jl~Vx1p64*s*R_xS$G<KQoL56w>=%;6j!
+zjlb-j_!;V|JsMv*IPo)hG#_O2=;U_=IX#@irSrhyv<V<i>;IBZ9^I^pAcMMjl|U52
+zf=+gi&J!L7f7*L|f92A70Al<pkIrxoaL7Vk>)3g~rSm}j;j{@57E+M5UaIW&XgmaQ
+zz)QxL)&KwhM})!zkIr8n-L~5p7#JMB9cL`@XnxLABJ9!4ItAq8)=MS&9-T~w`Q;fr
+zn%_u(qtv7G89ys1-gI}I1gYt~&d=)6d_>}K8ox0pNMUh;kUb0wYDbXzZeAx4#q6WP
+z;la$JGFe<$mUD$iCllC=iH*{eCkT54B|y`a0w{JF7#NHg7#M^Y7#TJ&LIjpVC<ZZ@
+zIF$btN^3&Jp<ITA43o7)&M}2DP5vdK#|1MzL1?m(s2x*-(BvXfJ5B*%h-%x(jl%Mi
+OZ-`28`a(t2K_URjqT3k&
+
+diff --git a/pkg/trampoline/trampoline.go b/pkg/trampoline/trampoline.go
+index 66316ba..34389a2 100644
+--- a/pkg/trampoline/trampoline.go
++++ b/pkg/trampoline/trampoline.go
+@@ -31,6 +31,7 @@ const (
+ 	FieldOffsetNsec  = StateOffset + 8  // int64
+ 	FieldEnabledMask = StateOffset + 16 // uint64, bit 0 = CLOCK_REALTIME, bit 1 = freeze
+ 	FieldGeneration  = StateOffset + 24 // uint32
++	FieldMonoFrozen  = StateOffset + 28 // int32, whole seconds; see MaskMonotonic
+ )
+ 
+ // Mask values for the enabledMask field.
+@@ -40,10 +41,16 @@ const (
+ 	// MaskFrozen activates both interception and freeze mode: time.Now() always
+ 	// returns the stored absolute timestamp regardless of real time passing.
+ 	MaskFrozen = uint64(3)
++	// MaskMonotonic is OR-ed into MaskEnabled or MaskFrozen to ask for a
++	// Monotonic Shift: CLOCK_MONOTONIC, CLOCK_MONOTONIC_RAW,
++	// CLOCK_MONOTONIC_COARSE and CLOCK_BOOTTIME read the real clock plus the
++	// offset. In frozen mode they keep running, shifted by the whole seconds in
++	// the state's MonoFrozenSec: only the wall clock stops.
++	MaskMonotonic = uint64(4)
+ )
+ 
+ // StateSize is the byte length of the mutable state struct.
+-const StateSize = 32 // 8+8+8+4+4
++const StateSize = 32 // 8+8+8+4+4 (the last four are MonoFrozenSec)
+ 
+ // EncodeState serialises the four state fields into the 32-byte layout that the
+ // injected trampoline reads from the state struct.  Pass the result to
+@@ -55,10 +62,40 @@ func EncodeState(offsetSec, offsetNsec int64, mask uint64, generation uint32) []
+ 	binary.LittleEndian.PutUint64(b[8:], uint64(offsetNsec))
+ 	binary.LittleEndian.PutUint64(b[16:], mask)
+ 	binary.LittleEndian.PutUint32(b[24:], generation)
+-	// b[28:32] is padding; already zero.
++	// b[28:32] is MonoFrozenSec, zero here; State.Encode sets it.
+ 	return b
+ }
+ 
++// State is the decoded state struct, with the field that EncodeState and
++// DecodeState leave out.
++type State struct {
++	Sec, Nsec  int64
++	Mask       uint64
++	Generation uint32
++	// MonoFrozenSec is the whole seconds added to the monotonic clocks in
++	// frozen mode when Mask has MaskMonotonic. It is ignored otherwise.
++	MonoFrozenSec int32
++}
++
++// Encode serialises s into the StateSize-byte layout.
++func (s State) Encode() []byte {
++	b := EncodeState(s.Sec, s.Nsec, s.Mask, s.Generation)
++	binary.LittleEndian.PutUint32(b[28:], uint32(s.MonoFrozenSec))
++	return b
++}
++
++// DecodeFullState is DecodeState including MonoFrozenSec.
++func DecodeFullState(b []byte) (State, error) {
++	var s State
++	var err error
++	s.Sec, s.Nsec, s.Mask, s.Generation, err = DecodeState(b)
++	if err != nil {
++		return State{}, err
++	}
++	s.MonoFrozenSec = int32(binary.LittleEndian.Uint32(b[28:]))
++	return s, nil
++}
++
+ // DecodeState deserialises the four state fields from a 32-byte buffer.
+ func DecodeState(b []byte) (offsetSec, offsetNsec int64, mask uint64, generation uint32, err error) {
+ 	if len(b) < StateSize {
+diff --git a/pkg/trampoline/trampoline.src.sha256 b/pkg/trampoline/trampoline.src.sha256
+index 3eeb20d..0485219 100644
+--- a/pkg/trampoline/trampoline.src.sha256
++++ b/pkg/trampoline/trampoline.src.sha256
+@@ -1,2 +1,2 @@
+-db9fac6f62325b7b1b8797e28240d96877442898f814fbfca1dc351fb746ab0b  trampoline.c
++fda7175f2fa6745857eaa75fa7e6b0883afebacd97cfd15bbde5823b3f777d24  trampoline.c
+ f4ddbc65c38b0b6b566d6be9b9fc93a6b8b78febe36c146688999e344a3e43b1  link.ld
+diff --git a/pkg/trampoline/trampoline_test.go b/pkg/trampoline/trampoline_test.go
+index e00bcdb..ebef0e1 100644
+--- a/pkg/trampoline/trampoline_test.go
++++ b/pkg/trampoline/trampoline_test.go
+@@ -223,3 +223,30 @@ func TestDecodeStateTooShort(t *testing.T) {
+ 		t.Error("expected error for buffer shorter than StateSize, got nil")
+ 	}
+ }
++
++// TestFullStateRoundTrip covers the last field of the state, which EncodeState
++// and DecodeState leave out.
++func TestFullStateRoundTrip(t *testing.T) {
++	for _, in := range []State{
++		{},
++		{Sec: 7200, Nsec: 1, Mask: MaskEnabled | MaskMonotonic, Generation: 3},
++		{Sec: 1_900_000_000, Mask: MaskFrozen | MaskMonotonic, Generation: 9, MonoFrozenSec: 7200},
++		{Mask: MaskFrozen | MaskMonotonic, MonoFrozenSec: -86400},
++	} {
++		b := in.Encode()
++		if len(b) != StateSize {
++			t.Fatalf("Encode returned %d bytes, want %d", len(b), StateSize)
++		}
++		out, err := DecodeFullState(b)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if out != in {
++			t.Errorf("round trip: got %+v, want %+v", out, in)
++		}
++	}
++	// The older four-field encoding is the same bytes with MonoFrozenSec zero.
++	if got, want := EncodeState(1, 2, MaskFrozen, 3), (State{Sec: 1, Nsec: 2, Mask: MaskFrozen, Generation: 3}).Encode(); !bytes.Equal(got, want) {
++		t.Errorf("EncodeState and State.Encode disagree: % x vs % x", got, want)
++	}
++}
+-- 
+2.55.0
+

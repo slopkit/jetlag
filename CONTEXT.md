@@ -9,7 +9,7 @@ A change to the time a set of processes sees: a forward jump by an Offset, a Fre
 _Avoid_: time travel, time warp, fake time, skew
 
 **Target**:
-The set of processes a Clock Shift applies to, selected by Kubernetes labels, pod, cgroup or PID, or `child`: the program a `jetlag run` started. A Target includes processes that start inside it while the shift is active.
+The set of processes a Clock Shift applies to, selected by Kubernetes labels, pod, cgroup, PID or process tree, or `child`: the program a `jetlag run` started and what it started. A Target includes processes that start inside it while the shift is active.
 _Avoid_: selector, victim, scope
 
 **Offset**:
@@ -25,13 +25,17 @@ The calendar time a process reads (what day and hour it is). It is always moved 
 _Avoid_: realtime, system time
 
 **Monotonic Shift**:
-An opt-in, per-Target extension of a Clock Shift that also moves monotonic clocks. It is off by default because it breaks timeouts and schedulers in many runtimes.
+An opt-in, per-Target extension of a Clock Shift that also moves monotonic clocks. It is off by default because it breaks timeouts and schedulers in many runtimes, and a program that had one should be restarted after a Reset. A Freeze stops only the Wall Clock.
 _Avoid_: full shift, boottime shift
 
 **Injection**:
 Preparing one process so that its clock can be shifted. It happens once per process, and later changes to the shift do not stop the process.
 _Avoid_: attach, hook, patch
 
+**Follow**:
+Shifting a command and every process it starts, from that process's first instruction, so launchers (`cargo run`, a shell script, `make`) shift the program they start. `jetlag run` follows by default.
+_Avoid_: track, inherit
+
 **Reset**:
-Returning a Target to real time and undoing every Injection, so the processes behave as if Jetlag had never touched them.
+Returning a Target to real time and undoing every Injection (including any Monotonic Shift), so the processes behave as if Jetlag had never touched them.
 _Avoid_: restore, rollback, clear

@@ -20,6 +20,8 @@ func TestParse(t *testing.T) {
 		{"cgroup:/sys/fs/cgroup/app.slice", Target{Kind: Cgroup, Path: "/sys/fs/cgroup/app.slice"}, "cgroup:/sys/fs/cgroup/app.slice", false},
 		{"cgroup:/app.slice//web/", Target{Kind: Cgroup, Path: "/app.slice/web"}, "cgroup:/app.slice/web", false},
 		{"cgroup:web", Target{Kind: Cgroup, Path: "web"}, "cgroup:web", false},
+		{"tree:55", Target{Kind: Tree, PID: 55}, "tree:55", false},
+		{"tree:0", Target{}, "", true},
 		{"pid:0", Target{}, "", true},
 		{"pid:-3", Target{}, "", true},
 		{"pid:abc", Target{}, "", true},
@@ -83,8 +85,14 @@ func (f *fakeSystem) write(path, content string) {
 // addProc creates /proc/<pid> with the given comm, state and flags.
 func (f *fakeSystem) addProc(pid int, comm, state string, flags uint64, cmdline ...string) {
 	f.t.Helper()
+	f.addChild(1, pid, comm, state, flags, cmdline...)
+}
+
+// addChild is addProc for a process with a given parent.
+func (f *fakeSystem) addChild(ppid, pid int, comm, state string, flags uint64, cmdline ...string) {
+	f.t.Helper()
 	dir := filepath.Join(f.proc, fmt.Sprint(pid))
-	f.write(filepath.Join(dir, "stat"), fmt.Sprintf("%d (%s) %s 1 %d %d 0 -1 %d 0 0 0 0 0 0\n", pid, comm, state, pid, pid, flags))
+	f.write(filepath.Join(dir, "stat"), fmt.Sprintf("%d (%s) %s %d %d %d 0 -1 %d 0 0 0 0 0 0\n", pid, comm, state, ppid, pid, pid, flags))
 	var raw string
 	for _, a := range cmdline {
 		raw += a + "\x00"
@@ -173,5 +181,42 @@ func TestResolveCgroup(t *testing.T) {
 
 	if _, err := r.Resolve(Target{Kind: Cgroup, Path: "/nope.slice"}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("missing cgroup: err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestResolveTree(t *testing.T) {
+	f := newFakeSystem(t)
+	f.addProc(10, "cargo", "S", 0, "cargo", "run")
+	f.addChild(10, 11, "rustc", "S", 0)
+	f.addChild(11, 12, "api", "R", 0, "target/debug/api")
+	f.addChild(11, 13, "gone", "Z", 0)
+	f.addChild(12, 14, "(sd-pam)", "S", 0)
+	f.addProc(20, "other", "S", 0)
+	f.addChild(20, 21, "other-child", "S", 0)
+	f.addChild(10, 999, "jetlag", "S", 0)
+	r := f.resolver(999)
+
+	res, err := r.Resolve(Target{Kind: Tree, PID: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []int
+	for _, p := range res.Processes {
+		got = append(got, p.PID)
+	}
+	if fmt.Sprint(got) != "[10 11 12 14]" {
+		t.Errorf("tree processes = %v, want [10 11 12 14] (the root, descendants at any depth, no other tree)", got)
+	}
+	if len(res.Skipped) != 2 {
+		t.Errorf("skipped = %+v, want the zombie and Jetlag itself", res.Skipped)
+	}
+	if res, err := r.Resolve(Target{Kind: Tree, PID: 12}); err != nil || len(res.Processes) != 2 {
+		t.Errorf("subtree of 12: %+v, %v", res, err)
+	}
+	if _, err := r.Resolve(Target{Kind: Tree, PID: 4242}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing root: err = %v, want ErrNotFound", err)
+	}
+	if _, err := r.Resolve(Target{Kind: Tree, PID: 999}); err == nil {
+		t.Error("a tree rooted at Jetlag itself must be refused")
 	}
 }

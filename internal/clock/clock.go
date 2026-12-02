@@ -32,6 +32,8 @@ type State struct {
 	// At is the instant a Frozen clock is stopped at. It is the zero time in
 	// the other modes.
 	At time.Time
+	// Monotonic reports a Monotonic Shift: the monotonic clocks are moved too.
+	Monotonic bool
 	// Injected reports whether epochd's hooks are present in the process.
 	Injected bool
 	// Generation counts the writes epochd has made to the process's clock.
@@ -55,14 +57,16 @@ type Desired struct {
 	Frozen bool
 	Offset time.Duration // used when !Frozen
 	At     time.Time     // used when Frozen
+	// Monotonic also moves the monotonic clocks (a Monotonic Shift).
+	Monotonic bool
 }
 
 // DesiredOf converts a read State into the Desired that would reproduce it.
 func DesiredOf(s State) Desired {
 	if s.Mode == Frozen {
-		return Desired{Frozen: true, At: s.At}
+		return Desired{Frozen: true, At: s.At, Monotonic: s.Monotonic}
 	}
-	return Desired{Offset: s.Offset}
+	return Desired{Offset: s.Offset, Monotonic: s.Monotonic}
 }
 
 // Backend reads and writes the Wall Clock of a single process.
@@ -76,6 +80,20 @@ type Backend interface {
 	// Uninstall removes every trace of Injection from pid. It succeeds for a
 	// process that was never injected, and for one that has already exited.
 	Uninstall(pid int) error
+}
+
+// Tree is a command Start launched and the processes it started. Every
+// process of it is shifted from its first instruction.
+type Tree interface {
+	// Done is closed when the command has exited, or following has stopped
+	// (after Reset).
+	Done() <-chan struct{}
+	// Exit returns the shell-style exit code (128+signal when killed) of the
+	// command, and false when Jetlag did not see it exit: following stopped
+	// first, so the caller waits for the process itself.
+	Exit() (code int, ok bool)
+	// Stop detaches from the processes and leaves them running as they are.
+	Stop() error
 }
 
 var (
