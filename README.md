@@ -48,6 +48,15 @@ jetlag run --offset 30d --listen 127.0.0.1:7420 -- ./my-server   # and serve the
 
 The program starts with its clock set before it runs any of its own code, and runs as Jetlag's child. This is the way that needs no privilege. `jetlag run` exits with the program's exit code.
 
+With `--listen`, the API serves that program as the Target `child` (or with no Target at all), so callers do not need its pid:
+
+```sh
+curl -s -X POST http://127.0.0.1:7420/v1/shift -H 'Content-Type: application/json' -d '{"target":"child","offset":"30d"}'
+jetlag status --server http://127.0.0.1:7420 --target child
+```
+
+Only the program itself is shifted, not processes it starts, so run the program directly (`jetlag run -- target/debug/api`, not `jetlag run -- cargo run`).
+
 ### Serve the API
 
 ```sh

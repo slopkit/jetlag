@@ -388,3 +388,18 @@ func TestReconcileLogsAFailingProcessOnce(t *testing.T) {
 		t.Errorf("reconcileErrs = %v", h.svc.reconcileErrs)
 	}
 }
+
+func TestChildTargetMeansTheRunCommand(t *testing.T) {
+	h := newHarness()
+	h.rs.set("pid:42", 42)
+	if _, err := h.svc.Status(ctx(), TargetRequest{Target: "child"}); err == nil {
+		t.Fatal("`child` must be refused outside jetlag run")
+	}
+	h.svc.Child = 42
+	for _, spec := range []string{"child", ""} {
+		r := must(t)(h.svc.Shift(ctx(), ShiftRequest{Target: spec, Offset: "1d"}))
+		if r.Target != "pid:42" || len(r.Processes) != 1 {
+			t.Fatalf("target %q: result = %+v", spec, r)
+		}
+	}
+}

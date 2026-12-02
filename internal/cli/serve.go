@@ -196,7 +196,9 @@ func runRun(ctx context.Context, args []string, env Env) (int, error) {
 	defer stopServe()
 	served := make(chan error, 1)
 	if ln != nil {
-		go func() { served <- serveAPI(serveCtx, ln, token, newLocalService(env), sf.interval, env) }()
+		svc := newLocalService(env)
+		svc.Child = cmd.Process.Pid
+		go func() { served <- serveAPI(serveCtx, ln, token, svc, sf.interval, env) }()
 	}
 
 	// Reap the child only once it is dead, never while the API may be using

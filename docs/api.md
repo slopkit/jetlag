@@ -107,6 +107,8 @@ A `403` or `500` with a `processes` body is a Result. A body with an `error` obj
 
 A process that starts in a cgroup Target after a shift gets the shift too, but only while a server is running. `jetlag serve` runs a reconciler (every `--reconcile-interval`, default 500 ms) that injects new members of every cgroup Target that is shifted. The record of those Targets lives in the server's memory: restarting the server forgets them, although the processes stay shifted. A one-shot CLI call (`jetlag shift --target cgroup:...` with no `--server`) shifts only the processes there now and prints a warning.
 
+Under `jetlag run --listen`, the Target `child` (or an empty or missing `target`) is the command `jetlag run` started.
+
 A PID Target is only that process. Its children are not followed. Use a cgroup Target, or start the program with `jetlag run`.
 
 ## Examples
