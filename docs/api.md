@@ -57,7 +57,7 @@ A Target is `pid:<pid>`, `tree:<pid>` (the process and all its descendants now),
     }
   ],
   "skipped": [{"pid": 7, "comm": "kworker", "reason": "kernel thread"}],
-  "warnings": ["one-shot: processes that start in this cgroup later are not shifted; run jetlag serve to cover them"]
+  "warnings": ["one-shot: processes that start in this Target later are not shifted; run jetlag serve to cover them"]
 }
 ```
 

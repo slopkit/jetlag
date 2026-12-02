@@ -99,7 +99,7 @@ func (s *Service) Resolve(_ context.Context, req TargetRequest) (*Resolution, er
 	if err != nil {
 		return nil, err
 	}
-	return &Resolution{Target: t.String(), Processes: nonNil(res.Processes), Skipped: res.Skipped}, nil
+	return &Resolution{Target: t.String(), Processes: nonNil(res.Processes), Skipped: res.Skipped, Notes: res.Notes}, nil
 }
 
 func nonNil[T any](s []T) []T {
@@ -294,7 +294,7 @@ func (s *Service) Reset(_ context.Context, req TargetRequest) (*Result, error) {
 }
 
 func (s *Service) newResult(t target.Target, res target.Resolution, now time.Time) *Result {
-	return &Result{Target: t.String(), Now: now, Processes: []ProcessState{}, Skipped: res.Skipped}
+	return &Result{Target: t.String(), Now: now, Processes: []ProcessState{}, Skipped: res.Skipped, Warnings: append([]string(nil), res.Notes...)}
 }
 
 func finish(r *Result) {
@@ -304,8 +304,8 @@ func finish(r *Result) {
 // warnNotContinuous adds the warning that a one-shot shift of a cgroup misses
 // processes that start later.
 func (s *Service) warnNotContinuous(r *Result, t target.Target) {
-	if t.Kind == target.Cgroup && !s.Continuous {
-		r.Warnings = append(r.Warnings, "one-shot: processes that start in this cgroup later are not shifted; run jetlag serve to cover them")
+	if t.Kind.Watchable() && !s.Continuous {
+		r.Warnings = append(r.Warnings, "one-shot: processes that start in this Target later are not shifted; run jetlag serve to cover them")
 	}
 	if t.Kind == target.Cgroup && len(r.Processes) == 0 {
 		r.Warnings = append(r.Warnings, "the cgroup has no shiftable processes right now")
@@ -314,7 +314,7 @@ func (s *Service) warnNotContinuous(r *Result, t target.Target) {
 
 // observe runs op (if any) on the process and reports its resulting state.
 func (s *Service) observe(p target.Process, now time.Time, op func() error) ProcessState {
-	ps := ProcessState{PID: p.PID, Comm: p.Comm, Cmdline: p.Cmdline}
+	ps := ProcessState{PID: p.PID, Comm: p.Comm, Cmdline: p.Cmdline, Pod: p.Pod, Node: p.Node}
 	if op != nil {
 		if err := op(); err != nil {
 			ps.Error = classify(err)
@@ -363,7 +363,7 @@ func parseTime(s string) (time.Time, error) {
 // setWatch records the Wall Clock a cgroup Target should have, for Reconcile.
 // Callers hold s.mu. A Desired that equals real time removes the watch.
 func (s *Service) setWatch(t target.Target, d clock.Desired) {
-	if t.Kind != target.Cgroup {
+	if !t.Kind.Watchable() {
 		return
 	}
 	if !d.Frozen && d.Offset == 0 {

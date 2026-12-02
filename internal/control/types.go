@@ -79,6 +79,10 @@ type ProcessState struct {
 	PID     int    `json:"pid"`
 	Comm    string `json:"comm"`
 	Cmdline string `json:"cmdline,omitempty"`
+	// Pod is "<namespace>/<name>" for a process of a Kubernetes Target, and
+	// Node is the node it runs on (pids repeat across nodes).
+	Pod  string `json:"pod,omitempty"`
+	Node string `json:"node,omitempty"`
 	// Mode is "real", "advancing" or "frozen".
 	Mode clock.Mode `json:"mode,omitempty"`
 	// Time is the Wall Clock the process sees now.
@@ -130,6 +134,8 @@ type Resolution struct {
 	Target    string           `json:"target"`
 	Processes []target.Process `json:"processes"`
 	Skipped   []target.Skipped `json:"skipped,omitempty"`
+	// Notes explain an empty or partial result (a pod that is not running).
+	Notes []string `json:"notes,omitempty"`
 }
 
 // Error is a request-level failure.

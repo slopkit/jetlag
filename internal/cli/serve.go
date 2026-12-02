@@ -58,12 +58,16 @@ func (s *serverFlags) listener(env Env) (net.Listener, string, error) {
 }
 
 // serveAPI serves svc on ln until ctx ends.
-func serveAPI(ctx context.Context, ln net.Listener, token string, svc *control.Service, interval time.Duration, env Env) error {
+// ctl answers the requests; svc, when set, is the Service whose reconciler
+// runs alongside (the gateway has none).
+func serveAPI(ctx context.Context, ln net.Listener, token string, ctl control.Controller, svc *control.Service, interval time.Duration, env Env) error {
 	srv := &http.Server{
-		Handler:           (&api.Server{Controller: svc, Token: token, Version: Version}).Handler(),
+		Handler:           (&api.Server{Controller: ctl, Token: token, Version: Version}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	go svc.RunReconciler(ctx, interval)
+	if svc != nil {
+		go svc.RunReconciler(ctx, interval)
+	}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
 	fmt.Fprintf(env.Stderr, "jetlag: listening on http://%s\n", ln.Addr())
@@ -86,8 +90,10 @@ func newLocalService(env Env) *control.Service {
 
 func runServe(ctx context.Context, args []string, env Env) error {
 	var sf serverFlags
+	var kf kubeFlags
 	fs := newFlags("serve", env)
 	sf.bind(fs, env, "127.0.0.1:7420")
+	kf.bind(fs, env)
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return err
@@ -104,7 +110,18 @@ func runServe(ctx context.Context, args []string, env Env) error {
 	}
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	return serveAPI(ctx, ln, token, newLocalService(env), sf.interval, env)
+	if kf.gateway {
+		gw, err := kf.newGateway(env, token)
+		if err != nil {
+			return err
+		}
+		return serveAPI(ctx, ln, token, gw, nil, sf.interval, env)
+	}
+	svc := newLocalService(env)
+	if err := kf.attach(svc, env); err != nil {
+		return err
+	}
+	return serveAPI(ctx, ln, token, svc, svc, sf.interval, env)
 }
 
 // forwardedSignals are relayed to the command run starts. SIGINT is not: a
@@ -119,8 +136,10 @@ func runRun(ctx context.Context, args []string, env Env) (int, error) {
 	var sf serverFlags
 	var offset, at string
 	var freeze, monotonic, noFollow bool
+	var kf kubeFlags
 	fs := newFlags("run", env)
 	sf.bind(fs, env, "")
+	kf.bind(fs, env)
 	fs.StringVar(&offset, "offset", "", "start the command this far ahead of real time, such as 30d")
 	fs.StringVar(&at, "at", "", "start the command with this time on its clock, RFC 3339 (instead of --offset)")
 	fs.BoolVar(&freeze, "freeze", false, "start the clock frozen")
@@ -210,8 +229,12 @@ func runRun(ctx context.Context, args []string, env Env) (int, error) {
 	served := make(chan error, 1)
 	if ln != nil {
 		svc := newLocalService(env)
+		if err := kf.attach(svc, env); err != nil {
+			_ = cmd.Process.Kill()
+			return 0, err
+		}
 		svc.Child = cmd.Process.Pid
-		go func() { served <- serveAPI(serveCtx, ln, token, svc, sf.interval, env) }()
+		go func() { served <- serveAPI(serveCtx, ln, token, svc, svc, sf.interval, env) }()
 	}
 
 	// Reap the child only once it is dead, never while the API may be using

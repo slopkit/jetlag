@@ -17,7 +17,7 @@ Jetlag builds against epochd `v0.8.1` plus three patches kept in [`patches/epoch
 
 ## Usage
 
-A **Target** is `pid:<pid>`, `tree:<pid>` (the process and everything descended from it) or `cgroup:<path>` (absolute under `/sys/fs/cgroup`, or relative to it). An **Offset** is like `30d`, `-2h`, `1d12h`, `90m`.
+A **Target** is `pid:<pid>`, `tree:<pid>` (the process and everything descended from it), `k8s:<namespace>/<label-selector>` ([Kubernetes](docs/kubernetes.md), [Push add-on](docs/push.md)) or `cgroup:<path>` (absolute under `/sys/fs/cgroup`, or relative to it). An **Offset** is like `30d`, `-2h`, `1d12h`, `90m`.
 
 ```sh
 jetlag resolve --target cgroup:/app.slice      # dry run: which processes would be shifted

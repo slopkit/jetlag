@@ -75,8 +75,15 @@ func startJetlagRun(t *testing.T, runArgs ...string) *runningJetlag {
 // prints its clock) or "spawn" (it starts a process that does).
 func startJetlagRunMode(t *testing.T, mode string, runArgs ...string) *runningJetlag {
 	t.Helper()
+	return startJetlagRunCommand(t, mode, runArgs, os.Args[0])
+}
+
+// startJetlagRunCommand is startJetlagRunMode for any command line.
+func startJetlagRunCommand(t *testing.T, mode string, runArgs []string, command ...string) *runningJetlag {
+	t.Helper()
 	args := append([]string{"run", "--listen", "127.0.0.1:0"}, runArgs...)
-	args = append(args, "--", os.Args[0])
+	args = append(args, "--")
+	args = append(args, command...)
 	cmd := exec.Command(jetlag(t), args...)
 	cmd.Env = append(os.Environ(), "JETLAG_TARGET="+mode)
 	stdout, _ := cmd.StdoutPipe()

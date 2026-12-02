@@ -32,6 +32,10 @@ _Avoid_: full shift, boottime shift
 Preparing one process so that its clock can be shifted. It happens once per process, and later changes to the shift do not stop the process.
 _Avoid_: attach, hook, patch
 
+**Node Agent**:
+Jetlag running on a Kubernetes node with access to all the node's processes. It resolves a Kubernetes Target to the processes of the matching pods on its own node and shifts them. A Gateway in front of the agents makes a Target span nodes.
+_Avoid_: sidecar, controller
+
 **Follow**:
 Shifting a command and every process it starts, from that process's first instruction, so launchers (`cargo run`, a shell script, `make`) shift the program they start. `jetlag run` follows by default.
 _Avoid_: track, inherit
