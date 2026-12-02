@@ -9,7 +9,7 @@ A change to the time a set of processes sees: a forward jump by an Offset, a Fre
 _Avoid_: time travel, time warp, fake time, skew
 
 **Target**:
-The set of processes a Clock Shift applies to, selected by Kubernetes labels, pod, cgroup or PID. A Target includes processes that start inside it while the shift is active.
+The set of processes a Clock Shift applies to, selected by Kubernetes labels, pod, cgroup or PID, or `child`: the program a `jetlag run` started. A Target includes processes that start inside it while the shift is active.
 _Avoid_: selector, victim, scope
 
 **Offset**:

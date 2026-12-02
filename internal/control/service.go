@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sort"
 	"sync"
@@ -27,6 +28,10 @@ type Service struct {
 	// false, results for cgroup Targets carry a warning that they will not.
 	Continuous bool
 	Logger     *slog.Logger
+	// Child is the pid `jetlag run` started. When set, the Target `child`
+	// (or no Target at all) means `pid:<Child>`, so callers of a run's API
+	// need not know the pid.
+	Child int
 
 	mu      sync.Mutex
 	watches map[string]watch
@@ -34,6 +39,9 @@ type Service struct {
 	// that cannot be shifted is reported once, not on every pass.
 	reconcileErrs map[int]string
 }
+
+// ChildTarget names the command a `jetlag run` started (see Service.Child).
+const ChildTarget = "child"
 
 // Resolver turns a Target into processes. target.Resolver is the real one.
 type Resolver interface {
@@ -68,6 +76,9 @@ func (s *Service) log() *slog.Logger {
 
 // resolve parses and resolves a Target, mapping failures to *Error.
 func (s *Service) resolve(spec string) (target.Target, target.Resolution, error) {
+	if s.Child != 0 && (spec == "" || spec == ChildTarget) {
+		spec = fmt.Sprintf("pid:%d", s.Child)
+	}
 	t, err := target.Parse(spec)
 	if err != nil {
 		return t, target.Resolution{}, invalid("%v", err)
