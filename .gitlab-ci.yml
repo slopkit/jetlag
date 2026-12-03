@@ -6,8 +6,8 @@
 #   The tag must equal the version in cram.toml and nix/package.nix.
 #
 # Jetlag builds against slopkit/epochd (an internal project, see nix/epochd.json):
-# every job that builds it lets git use the job token for that host. The fork's
-# job token allowlist must include this project.
+# every job that builds it lets git use the job token for that host (through a
+# per-job config file). The fork's job token allowlist must include this project.
 stages:
   - test
   - release
@@ -28,7 +28,10 @@ include:
 
 .epochd-auth:
   before_script:
-    - git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/".insteadOf "https://${CI_SERVER_HOST}/"
+    # A private git config for this job: a runner's ~/.gitconfig outlives the job,
+    # and the expired tokens an earlier job wrote there would win over this one.
+    - export GIT_CONFIG_GLOBAL="$(mktemp)"
+    - git config --file "$GIT_CONFIG_GLOBAL" url."https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/".insteadOf "https://${CI_SERVER_HOST}/"
 
 # The component's jobs build `.#jetlag`, which fetches the fork.
 cram:cache:
