@@ -23,8 +23,9 @@ if [ "${1:-}" != "--force" ] && [ -f "$dest/.jetlag-stamp" ] && [ "$(cat "$dest/
 fi
 
 # Ask for the module outside this one: inside, go would resolve it to the
-# replacement that does not exist yet.
-src=$(cd "$(mktemp -d)" && GOFLAGS=-mod=mod go list -m -f '{{.Dir}}' "$module@$version")
+# replacement that does not exist yet. `go mod download` fetches it into a
+# cold module cache; `go list -m` would only report what is already there.
+src=$(cd "$(mktemp -d)" && go mod download -json "$module@$version" | sed -n 's/^[[:space:]]*"Dir": "\(.*\)",\{0,1\}$/\1/p')
 [ -d "$src" ] || { echo "epochd.sh: cannot download $module@$version" >&2; exit 1; }
 
 echo "epochd: $module@$version + $(ls patches/epochd/*.patch | wc -l) patches -> third_party/epochd" >&2
