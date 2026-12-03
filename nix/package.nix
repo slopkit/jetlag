@@ -6,7 +6,7 @@
 # the pin in epochd.json (scripts/epochd.sh does the same checkout in the dev
 # shell). The fork is an internal GitLab project: evaluating this needs git
 # credentials for it, unless `epochdSrc` is passed in.
-{ lib, buildGoModule, runCommand
+{ lib, buildGoModule, go, go_1_27 ? null, runCommand
 , epochdSrc ? (
     let pin = lib.importJSON ./epochd.json; in
     builtins.fetchGit {
@@ -18,6 +18,8 @@
 }:
 let
   root = ../.;
+  # go.mod says go 1.27. An older nixpkgs (Rig's) has it as go_1_27 only.
+  goToolchain = if lib.versionAtLeast go.version "1.27" then go else go_1_27;
   version = "0.1.0";
   goSrc = lib.fileset.toSource {
     inherit root;
@@ -39,7 +41,7 @@ let
   '';
 in
 {
-  jetlag = buildGoModule {
+  jetlag = (buildGoModule.override { go = goToolchain; }) {
     pname = "jetlag";
     inherit version src;
     vendorHash = "sha256-dxo7jRuM5OCSw43ruH23Xka/8Amx2L3NaVxp7Jrp3SQ=";
