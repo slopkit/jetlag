@@ -12,8 +12,9 @@
   ];
 
   enterShell = ''
-    # go.mod replaces epochd with third_party/epochd: the pinned module plus
-    # patches/epochd/*.patch. Needs network the first time.
+    # go.mod replaces epochd with third_party/epochd: a checkout of the
+    # slopkit/epochd fork at the pin in nix/epochd.json. Needs network (and git
+    # credentials for the internal GitLab) the first time.
     ${config.devenv.root}/scripts/epochd.sh
     echo "slopkit/jetlag dev shell"
   '';

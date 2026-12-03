@@ -1,6 +1,6 @@
 # Draft upstream PR: `faketimectl reset` uninstalls the hooks
 
-Patch: [`patches/epochd/0002-inject-faketimectl-Reset-uninstalls-the-hooks.patch`](../../patches/epochd/0002-inject-faketimectl-Reset-uninstalls-the-hooks.patch), against `v0.8.1`. Not submitted.
+Commit `inject, faketimectl: Reset uninstalls the hooks` on the [`slopkit` branch of slopkit/epochd](https://gitlab.techtailors.net/slopkit/epochd/-/commits/slopkit), on top of `v0.8.1`. Not submitted.
 
 ## Title
 

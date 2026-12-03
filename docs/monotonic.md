@@ -24,4 +24,4 @@ A **Freeze** stops the Wall Clock only. The monotonic clocks keep running at the
 
 Use it when the behaviour under test (a Trial, a cache TTL, a token lifetime) is measured with a monotonic clock, in programs you can restart. Leave it off for databases and anything with long-lived timers.
 
-The change is carried as an epochd patch: [`upstream/epochd-monotonic-shift.md`](upstream/epochd-monotonic-shift.md).
+The change is carried in the `slopkit/epochd` fork: [`upstream/epochd-monotonic-shift.md`](upstream/epochd-monotonic-shift.md).

@@ -14,7 +14,7 @@ Jetlag wraps epochd as an upstream dependency and does not fork it. We contribut
 
 ## Alternatives considered
 
-- **Fork epochd into our own product.** More control, but it duplicates a young project. Kept as the fallback if upstream stalls.
+- **Fork epochd into our own product.** (Partly taken in the end: [2026-12-03](2026-12-03-fork-epochd-adr.md) pins a fork for the three changes we need.) More control, but it duplicates a young project. Kept as the fallback if upstream stalls.
 - **Build from scratch in Rust.** **Rejected for now.**
 - **Chaos Mesh TimeChaos, libfaketime, time namespaces, VM clock.** **Rejected** for the reasons above. libfaketime and the VM clock stay on Hunt's ROADMAP as extra Clock Drivers.
 
