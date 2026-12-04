@@ -25,6 +25,8 @@ include:
     inputs:
       app: jetlag
       config: cram.toml
+      website_project: slopkit/jetlag-website
+      website_token: CRAM_WEBSITE_TOKEN
 
 .epochd-auth:
   before_script:
