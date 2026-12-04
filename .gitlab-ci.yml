@@ -5,12 +5,19 @@
 #     catalog:release a GitLab Release
 #   The tag must equal the version in cram.toml and nix/package.nix.
 #
-# Jetlag builds against slopkit/epochd (an internal project, see nix/epochd.json):
+# Jetlag builds against slopkit/epochd (see nix/epochd.json):
 # every job that builds it lets git use the job token for that host (through a
 # per-job config file). The fork's job token allowlist must include this project.
 stages:
   - test
   - release
+
+variables:
+  # The dev shell keeps Go's module cache in .devenv/state/go. Go makes it
+  # read-only by default, which breaks the runner's `git clean` on the next job
+  # in the same build directory: make it writable and leave .devenv out of clean.
+  GOFLAGS: -modcacherw
+  GIT_CLEAN_FLAGS: -ffdx -e .devenv/
 
 workflow:
   rules:
