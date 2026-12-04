@@ -1,6 +1,6 @@
 # Draft upstream PR: opt-in Monotonic Shift
 
-Patch: [`patches/epochd/0001-inject-trampoline-opt-in-Monotonic-Shift.patch`](../../patches/epochd/0001-inject-trampoline-opt-in-Monotonic-Shift.patch), against `v0.8.1`. Not submitted. Nothing here has been sent to the epochd project.
+Commit `inject, trampoline: opt-in Monotonic Shift` on the [`slopkit` branch of slopkit/epochd](https://gitlab.techtailors.net/slopkit/epochd/-/commits/slopkit), on top of `v0.8.1`. Not submitted. Nothing here has been sent to the epochd project.
 
 ## Title
 

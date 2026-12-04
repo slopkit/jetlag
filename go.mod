@@ -8,6 +8,6 @@ require (
 	gopkg.in/yaml.v3 v3.0.1
 )
 
-// The pinned epochd with our patches applied; scripts/epochd.sh creates it.
-// See docs/adr/2026-12-02-patch-epochd-adr.md.
+// The slopkit/epochd fork at the tag pinned in nix/epochd.json;
+// scripts/epochd.sh checks it out. See docs/adr/2026-12-03-fork-epochd-adr.md.
 replace github.com/bkaznowski/epochd => ./third_party/epochd

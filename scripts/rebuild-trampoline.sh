@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Rebuild epochd's vDSO hook blob without Docker, for a work tree of epochd.
 #
-#   patches/epochd/rebuild-trampoline.sh /path/to/epochd-worktree
+#   scripts/rebuild-trampoline.sh /path/to/epochd-worktree
 #
 # It runs the same steps as pkg/trampoline/src/Dockerfile (compile, link, check
 # for absolute addresses, read the offsets from the ELF) with the local gcc and

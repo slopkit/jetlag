@@ -1,6 +1,6 @@
 # ADR: Carry our epochd changes as patches against the pinned version
 
-**Status:** Accepted  
+**Status:** Superseded by [2026-12-03](2026-12-03-fork-epochd-adr.md)  
 **Date:** 2026-12-02  
 **Deciders:** SlopKit maintainers  
 

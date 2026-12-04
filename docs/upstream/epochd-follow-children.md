@@ -1,6 +1,6 @@
 # Draft upstream PR: `inject.Follower`, following forks and exec as a library
 
-Patch: [`patches/epochd/0003-inject-Follower-keeps-a-command-and-its-descendants-.patch`](../../patches/epochd/0003-inject-Follower-keeps-a-command-and-its-descendants-.patch), against `v0.8.1`, and it needs patch 0001 (`inject.State`). Not submitted.
+Commit `inject: Follower keeps a command and its descendants on the fake clock` on the [`slopkit` branch of slopkit/epochd](https://gitlab.techtailors.net/slopkit/epochd/-/commits/slopkit), on top of `v0.8.1`, and it needs the Monotonic Shift commit (`inject.State`). Not submitted.
 
 ## Title
 

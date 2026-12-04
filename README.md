@@ -13,7 +13,9 @@ devenv shell
 go build -o bin/jetlag ./cmd/jetlag
 ```
 
-Jetlag builds against epochd `v0.8.1` plus three patches kept in [`patches/epochd/`](patches/epochd/) (Monotonic Shift, Reset that uninstalls, following children). `scripts/epochd.sh` applies them into `third_party/epochd`, which `go.mod` replaces epochd with; the dev shell runs it on entry (the first run needs network). See the [ADR](docs/adr/2026-12-02-patch-epochd-adr.md).
+Or with Nix: `nix build .#jetlag` (Linux x86-64). [`nix/package.nix`](nix/package.nix) is `callPackage`-able, so other repos (the Rig `jetlag` layer) build Jetlag from a checkout without evaluating the flake. A tag `X.Y.Z` releases a self-extracting binary through the `slopkit/cram` release component ([`cram.toml`](cram.toml), [`.gitlab-ci.yml`](.gitlab-ci.yml)); keep the version in `cram.toml` and `nix/package.nix` (what `jetlag version` prints) equal to the tag.
+
+Jetlag builds against [`slopkit/epochd`](https://gitlab.techtailors.net/slopkit/epochd), our fork of epochd `v0.8.1` with three changes (Monotonic Shift, Reset that uninstalls, following children; see its `SLOPKIT.md`), pinned by tag and commit in [`nix/epochd.json`](nix/epochd.json). `scripts/epochd.sh` checks the pin out into `third_party/epochd`, which `go.mod` replaces epochd with; the dev shell runs it on entry (the first run needs network and git credentials for the internal GitLab). To change epochd, commit in that checkout, push to the fork's `slopkit` branch, tag it and move the pin. `scripts/rebuild-trampoline.sh` rebuilds the trampoline blob after a change to its C source. See the [ADR](docs/adr/2026-12-03-fork-epochd-adr.md).
 
 ## Usage
 

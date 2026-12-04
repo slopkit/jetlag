@@ -1,7 +1,10 @@
 # Build from the repository root:  docker build -f deploy/Dockerfile -t jetlag .
-# Needs network (it downloads epochd and applies patches/epochd/*.patch).
+# Needs network: scripts/epochd.sh clones the slopkit/epochd fork, an internal
+# GitLab project. Pass credentials as a URL, for example in CI:
+#   --build-arg EPOCHD_URL=https://gitlab-ci-token:$CI_JOB_TOKEN@gitlab.techtailors.net/slopkit/epochd.git
 FROM golang:1.27 AS build
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
+ARG EPOCHD_URL
+RUN apt-get update && apt-get install -y --no-install-recommends git jq ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
 RUN bash scripts/epochd.sh \
