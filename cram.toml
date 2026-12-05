@@ -6,7 +6,7 @@
 # together and tags the commit.
 [[app]]
 name     = "jetlag"
-version  = "0.1.0"
+version  = "0.1.1"
 domain   = "jetlag.slopkit.dev"
 channels = ["stable"]
 flake    = ".#jetlag"
