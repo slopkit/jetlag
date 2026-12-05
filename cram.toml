@@ -11,4 +11,7 @@ domain   = "jetlag.slopkit.dev"
 channels = ["stable"]
 flake    = ".#jetlag"
 bin      = "bin/jetlag"
+# Run the static binary in place, never under bwrap/proot: `jetlag run` traces
+# its child, and under proot the child already has proot as its tracer.
+relocatable = true
 version_files = ["nix/package.nix"]
