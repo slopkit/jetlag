@@ -93,8 +93,10 @@ catalog:release:
   release:
     tag_name: $CI_COMMIT_TAG
     name: jetlag $CI_COMMIT_TAG
+    # The runner passes the description through a shell, so backticks are
+    # escaped; unescaped, they ran as commands and left the names out.
     description: |
-      The `jetlag` CLI, version $CI_COMMIT_TAG (Linux x86-64).
+      The \`jetlag\` CLI, version $CI_COMMIT_TAG (Linux x86-64).
     assets:
       links:
         - name: jetlag-linux-amd64
