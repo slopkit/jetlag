@@ -1,9 +1,12 @@
 # Jetlag's pipeline.
+# - Releasing is one manual pipeline run: run a pipeline on main with CRAM_BUMP_PART=patch|minor|major
+#   and play `cram:bump`. It bumps cram.toml and its `version_files`, commits, tags `X.Y.Z` and pushes
+#   with CRAM_PUSH_TOKEN (README: Releasing).
 # - Merge requests and main: build the Nix package and run the Go tests.
 # - A tag `X.Y.Z` releases X.Y.Z:
 #     cram:release    the `jetlag` binary (packages/generic/jetlag/X.Y.Z/jetlag-linux-amd64)
 #     catalog:release a GitLab Release
-#   The tag must equal the version in cram.toml and nix/package.nix.
+#   `cram:release` fails before building when the tag differs from cram.toml or a `version_files` entry.
 #
 # Jetlag builds against slopkit/epochd (see nix/epochd.json):
 # every job that builds it lets git use the job token for that host (through a
@@ -34,6 +37,8 @@ include:
       config: cram.toml
       website_project: slopkit/jetlag-website
       website_token: CRAM_WEBSITE_TOKEN
+      push_token: CRAM_PUSH_TOKEN
+      tag_format: "{version}"
 
 .epochd-auth:
   before_script:
@@ -76,23 +81,11 @@ test:integration:
     - set -euo pipefail
     - nix --extra-experimental-features 'nix-command flakes' shell nixpkgs#devenv -c devenv shell -- go test ./internal/integration/
 
-version-check:
-  stage: test
-  tags: [nix]
-  rules:
-    - if: $CI_COMMIT_TAG
-  script:
-    - set -euo pipefail
-    - |
-      want="$CI_COMMIT_TAG"
-      grep -q "^version *= *\"$want\"" cram.toml || { echo "cram.toml does not say version $want" >&2; exit 1; }
-      grep -q "version = \"$want\";" nix/package.nix || { echo "nix/package.nix does not say version $want" >&2; exit 1; }
-
 catalog:release:
   stage: release
   image: registry.gitlab.com/gitlab-org/cli:latest
   tags: [kubernetes, k8s]
-  needs: [version-check, cram:release]
+  needs: [cram:release]
   rules:
     - if: $CI_COMMIT_TAG
   script:

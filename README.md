@@ -13,7 +13,7 @@ devenv shell
 go build -o bin/jetlag ./cmd/jetlag
 ```
 
-Or with Nix: `nix build .#jetlag` (Linux x86-64). [`nix/package.nix`](nix/package.nix) is `callPackage`-able, so other repos (the Rig `jetlag` layer) build Jetlag from a checkout without evaluating the flake. A tag `X.Y.Z` releases a self-extracting binary through the `slopkit/cram` release component ([`cram.toml`](cram.toml), [`.gitlab-ci.yml`](.gitlab-ci.yml)); keep the version in `cram.toml` and `nix/package.nix` (what `jetlag version` prints) equal to the tag.
+Or with Nix: `nix build .#jetlag` (Linux x86-64). [`nix/package.nix`](nix/package.nix) is `callPackage`-able, so other repos (the Rig `jetlag` layer) build Jetlag from a checkout without evaluating the flake. A tag `X.Y.Z` releases a self-extracting binary through the `slopkit/cram` release component ([`cram.toml`](cram.toml), [`.gitlab-ci.yml`](.gitlab-ci.yml)); see [Releasing](#releasing). `nix/package.nix` carries the version `jetlag version` prints.
 
 Jetlag builds against [`slopkit/epochd`](https://gitlab.techtailors.net/slopkit/epochd), our fork of epochd `v0.8.1` with three changes (Monotonic Shift, Reset that uninstalls, following children; see its `SLOPKIT.md`), pinned by tag and commit in [`nix/epochd.json`](nix/epochd.json). `scripts/epochd.sh` checks the pin out into `third_party/epochd`, which `go.mod` replaces epochd with; the dev shell runs it on entry (the first run needs network and git credentials for the internal GitLab). To change epochd, commit in that checkout, push to the fork's `slopkit` branch, tag it and move the pin. `scripts/rebuild-trampoline.sh` rebuilds the trampoline blob after a change to its C source. See the [ADR](docs/adr/2026-12-03-fork-epochd-adr.md).
 
@@ -102,6 +102,23 @@ env.JETLAG_URL = "http://127.0.0.1:${toString config.processes.jetlag.ports.http
 ```
 
 Hunt then calls the API, and `jetlag shift --target pid:<pid> ...` works in the stack shell through `JETLAG_URL`. The stack's `hunt-demo` processes are not Jetlag's children, so run `sudo setcap cap_sys_ptrace+ep "$DEVENV_STATE/jetlag/jetlag"` once (the script prints it when needed).
+
+## Releasing
+
+A release is one manual pipeline run; nothing is edited by hand.
+
+1. Run a pipeline on `main` with `CRAM_BUMP_PART` set to `patch`, `minor` or `major`: Build → Pipelines → Run pipeline (branch `main`, variable `CRAM_BUMP_PART`), or `glab ci run -b main --variables CRAM_BUMP_PART:minor`.
+2. Play the manual `cram:bump` job in that pipeline.
+
+`cram:bump` (from the [`slopkit/cram` release component](https://gitlab.techtailors.net/slopkit/cram)) runs `cram bump jetlag <part>`, which rewrites `version` in `cram.toml` and in every `version_files` entry together:
+
+- `nix/package.nix`
+
+It commits the result as `jetlag X.Y.Z`, tags that commit `X.Y.Z` and pushes both to `main` with the `CRAM_PUSH_TOKEN` CI variable (a protected, masked project access token named `cram-bump`, role Maintainer, scope `write_repository`, expires 2027-12-01; create a new one before then). If any listed file does not carry the current version, the bump writes nothing and the job lists the offenders.
+
+The tag pipeline then releases `X.Y.Z`: `cram:release` first runs `cram version check jetlag --expect "$CI_COMMIT_TAG"` and fails before building if `cram.toml` or a `version_files` entry disagrees with the tag, then builds and publishes the `jetlag` binary and `catalog:release` creates the GitLab Release.
+
+To add a file that carries the release version, list it in `version_files` in [`cram.toml`](cram.toml). To check locally: `cram bump jetlag patch` then `git diff`, and `cram version check jetlag`.
 
 ## Tests
 
