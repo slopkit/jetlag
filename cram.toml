@@ -1,8 +1,9 @@
 # cram release manifest. On a tag, the slopkit/cram/release component packs the
 # flake output `.#jetlag` into one self-extracting binary (no Nix needed on the
 # target) and uploads it as packages/generic/jetlag/<version>/jetlag-linux-amd64.
-# Keep `version` equal to `version` in nix/package.nix (what `jetlag version`
-# prints) and the release tag.
+# `version` is the source of truth: a release is `cram bump` (the manual `cram:bump` job),
+# which rewrites it and `version` in nix/package.nix (what `jetlag version` prints)
+# together and tags the commit.
 [[app]]
 name     = "jetlag"
 version  = "0.1.0"
@@ -10,3 +11,4 @@ domain   = "jetlag.slopkit.dev"
 channels = ["stable"]
 flake    = ".#jetlag"
 bin      = "bin/jetlag"
+version_files = ["nix/package.nix"]
