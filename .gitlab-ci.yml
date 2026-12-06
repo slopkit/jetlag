@@ -36,6 +36,7 @@ include:
       app: jetlag
       config: cram.toml
       website_project: slopkit/jetlag-website
+      website_root: public
       website_token: CRAM_WEBSITE_TOKEN
       push_token: CRAM_PUSH_TOKEN
       tag_format: "{version}"
