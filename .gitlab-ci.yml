@@ -1,7 +1,7 @@
 # Jetlag's pipeline.
 # - Releasing is one manual pipeline run: run a pipeline on main with CRAM_BUMP_PART=patch|minor|major
 #   and play `cram:bump`. It bumps cram.toml and its `version_files`, commits, tags `X.Y.Z` and pushes
-#   with CRAM_PUSH_TOKEN (README: Releasing).
+#   with CRAM_PUSH_TOKEN (docs/guide.md: Releasing).
 # - Merge requests and main: build the Nix package and run the Go tests.
 # - A tag `X.Y.Z` releases X.Y.Z:
 #     cram:release    the `jetlag` binary (packages/generic/jetlag/X.Y.Z/jetlag-linux-amd64)
