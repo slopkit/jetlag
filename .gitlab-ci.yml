@@ -4,13 +4,13 @@
 #   with CRAM_PUSH_TOKEN (docs/guide.md: Releasing).
 # - Merge requests and main: build the Nix package and run the Go tests.
 # - A tag `X.Y.Z` releases X.Y.Z:
-#     cram:release    the `jetlag` binary (packages/generic/jetlag/X.Y.Z/jetlag-linux-amd64)
-#     catalog:release a GitLab Release
+#     cram:release        the `jetlag` binary (packages/generic/jetlag/X.Y.Z/jetlag-linux-amd64)
+#     cram:gitlab-release a GitLab Release
 #   `cram:release` fails before building when the tag differs from cram.toml or a `version_files` entry.
 #
 # Jetlag builds against slopkit/epochd (see nix/epochd.json):
 # every job that builds it lets git use the job token for that host (through a
-# per-job config file). The fork's job token allowlist must include this project.
+# per-job config file: `git_job_token` for the cram jobs, `.epochd-auth` for the tests). The fork's job token allowlist must include this project.
 stages:
   - test
   - release
@@ -25,10 +25,17 @@ variables:
 workflow:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+    # A branch with an open merge request already gets the MR pipeline.
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS && $CI_PIPELINE_SOURCE == "push"
       when: never
     - if: $CI_COMMIT_BRANCH
     - if: $CI_COMMIT_TAG
+
+default:
+  interruptible: true
+  retry:
+    max: 2
+    when: [runner_system_failure, scheduler_failure]
 
 include:
   - component: $CI_SERVER_FQDN/slopkit/cram/release@main
@@ -40,6 +47,10 @@ include:
       website_token: CRAM_WEBSITE_TOKEN
       push_token: CRAM_PUSH_TOKEN
       tag_format: "{version}"
+      git_job_token: true
+      gitlab_release: true
+      release_description: |
+        The \`jetlag\` CLI, version $CI_COMMIT_TAG (Linux x86-64).
 
 .epochd-auth:
   before_script:
@@ -47,13 +58,6 @@ include:
     # and the expired tokens an earlier job wrote there would win over this one.
     - export GIT_CONFIG_GLOBAL="$(mktemp)"
     - git config --file "$GIT_CONFIG_GLOBAL" url."https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/".insteadOf "https://${CI_SERVER_HOST}/"
-
-# The component's jobs build `.#jetlag`, which fetches the fork.
-cram:cache:
-  extends: .epochd-auth
-
-cram:release:
-  extends: .epochd-auth
 
 test:
   extends: .epochd-auth
@@ -81,25 +85,3 @@ test:integration:
   script:
     - set -euo pipefail
     - nix --extra-experimental-features 'nix-command flakes' shell nixpkgs#devenv -c devenv shell -- go test ./internal/integration/
-
-catalog:release:
-  stage: release
-  image: registry.gitlab.com/gitlab-org/cli:latest
-  tags: [kubernetes, k8s]
-  needs: [cram:release]
-  rules:
-    - if: $CI_COMMIT_TAG
-  script:
-    - echo "Releasing jetlag $CI_COMMIT_TAG"
-  release:
-    tag_name: $CI_COMMIT_TAG
-    name: jetlag $CI_COMMIT_TAG
-    # The runner passes the description through a shell, so backticks are
-    # escaped; unescaped, they ran as commands and left the names out.
-    description: |
-      The \`jetlag\` CLI, version $CI_COMMIT_TAG (Linux x86-64).
-    assets:
-      links:
-        - name: jetlag-linux-amd64
-          url: $CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/jetlag/$CI_COMMIT_TAG/jetlag-linux-amd64
-          link_type: package
