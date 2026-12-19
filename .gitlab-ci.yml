@@ -12,8 +12,11 @@
 # every job that builds it lets git use the job token for that host (through a
 # per-job config file: `git_job_token` for the cram jobs, `.epochd-auth` for the tests). The fork's job token allowlist must include this project.
 stages:
+  - sync
+  - check
   - test
   - release
+  - maintenance
 
 variables:
   # The dev shell keeps Go's module cache in .devenv/state/go. Go makes it
@@ -38,6 +41,21 @@ default:
     when: [runner_system_failure, scheduler_failure]
 
 include:
+  # Run the Protector build `.protector/stack.nix` pins: bump its protector
+  # `rev` and `version` here together, to a short SHA published under
+  # `packages/generic/protector`.
+  - component: $CI_SERVER_FQDN/slopkit/protector/check@main
+    inputs:
+      stage: check
+      gate: ci
+      version: "540841b1"
+  - project: "slopkit/agency"
+    ref: "main"
+    file: "/templates/gitlab-ci/agentic.yml"
+    inputs:
+      node_image: "node:26"
+      agency_ref: "main"
+      agency_project: "slopkit/agency"
   - component: $CI_SERVER_FQDN/slopkit/cram/release@main
     inputs:
       app: jetlag
@@ -85,3 +103,9 @@ test:integration:
   script:
     - set -euo pipefail
     - nix --extra-experimental-features 'nix-command flakes' shell nixpkgs#devenv -c devenv shell -- go test ./internal/integration/
+
+# Run Protector's check on the Nix runner, as slopkit/cram does: the Execution
+# Shell is substituted from cache.slopkit.dev, which other runners cannot use.
+protector:check:
+  tags:
+    - nix

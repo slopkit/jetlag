@@ -7,3 +7,9 @@ node_modules/
 /spikes/**/target/
 /bin/
 /third_party/
+
+# Protector: generated, never committed. Committed: .protector/stack.nix,
+# flake.nix, flake.lock, metrics/ and proofs/.
+/.protector/build
+/.protector/cache
+/.protector/reports
