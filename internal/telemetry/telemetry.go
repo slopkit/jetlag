@@ -283,27 +283,35 @@ func (c *CLI) Build(anonymousID, command string, exitCode int, duration time.Dur
 	return event, points
 }
 
-// ShouldSkip is true when args (without the program name) names help,
-// version, completion or `analytics`, or is empty. Leading flags are stepped
-// over, so `tool --json version` is skipped too.
+// ShouldSkip is true when args (without the program name) is empty, asks
+// for help (--help/-h before any "--"), asks for the version (--version/-V
+// before the first word), or starts with a Skipped word. A later --version,
+// such as `release --version 1.2.3`, is an option value and still records.
 func ShouldSkip(args []string) bool {
+	if len(args) == 0 {
+		return true
+	}
+	seenWord := false
 	for _, arg := range args {
-		switch arg {
-		case "--help", "-h", "--version", "-V":
+		if arg == "--" {
+			break
+		}
+		if arg == "--help" || arg == "-h" {
 			return true
 		}
-	}
-	for _, arg := range args {
-		if !strings.HasPrefix(arg, "-") {
+		if !seenWord && (arg == "--version" || arg == "-V") {
+			return true
+		}
+		if !seenWord && !strings.HasPrefix(arg, "-") {
 			for _, s := range Skipped {
 				if arg == s {
 					return true
 				}
 			}
-			return false
+			seenWord = true
 		}
 	}
-	return len(args) == 0
+	return false
 }
 
 // CommandPath is the longest entry of known that args starts with, after

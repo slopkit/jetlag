@@ -51,6 +51,11 @@ func TestSkipsHelpVersionAndAnalytics(t *testing.T) {
 			t.Errorf("ShouldSkip(%q) = false", args)
 		}
 	}
+	for _, args := range [][]string{{"build"}, {"release", "--version", "1.2.3"}, {"run", "--", "node", "--help"}, {"--json"}} {
+		if ShouldSkip(args) {
+			t.Errorf("ShouldSkip(%q) = true", args)
+		}
+	}
 	if ShouldSkip([]string{"build"}) {
 		t.Error("ShouldSkip(build) = true")
 	}
