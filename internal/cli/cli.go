@@ -51,6 +51,7 @@ Usage:
   jetlag resolve --target T                                       dry run: list the processes
   jetlag serve   [--listen ADDR]                                  HTTP API
   jetlag run     [--offset D] [--listen ADDR] -- CMD [ARGS...]    start CMD on a shifted clock
+  jetlag analytics [on|off]                                       show or change anonymous telemetry
   jetlag version
 
 A Target T is pid:<pid>, tree:<pid> (a process and its descendants) or cgroup:<path>. An Offset D is like 30d, -2h, 1d12h.
@@ -95,6 +96,8 @@ func Run(ctx context.Context, args []string, env Env) int {
 		if err == nil {
 			return code
 		}
+	case "analytics":
+		return runAnalytics(rest, env)
 	case "version", "--version", "-v":
 		fmt.Fprintln(env.Stdout, "jetlag", Version)
 		return exitOK
