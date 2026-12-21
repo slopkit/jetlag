@@ -43,6 +43,8 @@ func TestMain(m *testing.M) {
 		}
 		return
 	}
+	// The jetlag binaries these tests start must never send telemetry.
+	_ = os.Setenv("DO_NOT_TRACK", "1")
 	os.Exit(m.Run())
 }
 

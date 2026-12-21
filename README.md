@@ -52,6 +52,15 @@ Shifting a process that Jetlag did not start needs `CAP_SYS_PTRACE` on the `jetl
 - [docs/monotonic.md](docs/monotonic.md): shifting monotonic clocks.
 - [docs/kubernetes.md](docs/kubernetes.md): Targets in a Kubernetes cluster.
 
+## Telemetry
+
+`jetlag` sends one anonymous event per command to SlopKit Analytics (https://analytics.slopkit.dev), and prints a notice on first use.
+
+- Collected: an anonymous installation ID, the command name (such as `shift`, never its arguments), exit code, duration, Jetlag version, OS and architecture, and whether it ran in CI.
+- Never collected: arguments, paths, file contents, environment variables, tokens or secrets, user identity.
+
+Turn it off with `jetlag analytics off` (`jetlag analytics` shows the setting), or set `DO_NOT_TRACK=1` or `SLOPKIT_ANALYTICS=off`. The setting lives in `~/.config/jetlag/analytics.toml`.
+
 ## Status
 
 Pre-alpha. Linux x86-64 only, the limit of epochd.

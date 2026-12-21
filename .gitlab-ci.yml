@@ -24,6 +24,8 @@ variables:
   # in the same build directory: make it writable and leave .devenv out of clean.
   GOFLAGS: -modcacherw
   GIT_CLEAN_FLAGS: -ffdx -e .devenv/
+  # Tests and builds never send CLI telemetry (internal/telemetry).
+  DO_NOT_TRACK: "1"
 
 workflow:
   rules:

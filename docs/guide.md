@@ -127,3 +127,5 @@ devenv shell -- go test ./...
 ```
 
 `internal/integration` builds the binary, starts real Go and Rust processes and checks the time they print while it shifts, freezes, advances and resets them. The tests skip themselves where `ptrace` is not allowed, and the Rust one where `cargo` is missing (or with `-short`).
+
+The tests never send telemetry: `internal/cli` points it at a local test server, the integration tests set `DO_NOT_TRACK=1` for the binaries they start, and CI sets it for every job.

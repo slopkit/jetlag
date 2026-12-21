@@ -9,5 +9,5 @@ import (
 )
 
 func main() {
-	os.Exit(cli.Run(context.Background(), os.Args[1:], cli.DefaultEnv()))
+	os.Exit(cli.Main(context.Background(), os.Args[1:], cli.DefaultEnv()))
 }
