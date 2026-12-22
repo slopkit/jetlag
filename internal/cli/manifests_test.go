@@ -123,11 +123,12 @@ func TestDaemonSetManifest(t *testing.T) {
 	flagsParse(t, c)
 	sc := c["securityContext"].(map[string]any)
 	if sc["privileged"] != false || sc["allowPrivilegeEscalation"] != false {
-		t.Errorf("securityContext = %v: the agent needs CAP_SYS_PTRACE, not a privileged container", sc)
+		t.Errorf("securityContext = %v: the agent needs two capabilities, not a privileged container", sc)
 	}
 	caps := sc["capabilities"].(map[string]any)
-	if got := strs(caps["add"]); len(got) != 1 || got[0] != "SYS_PTRACE" || strs(caps["drop"])[0] != "ALL" {
-		t.Errorf("capabilities = %v, want drop ALL and add SYS_PTRACE only", caps)
+	// DAC_OVERRIDE: without it, /proc/<pid>/mem of a product that does not run as root cannot be opened.
+	if got := strs(caps["add"]); strings.Join(got, " ") != "SYS_PTRACE DAC_OVERRIDE" || strs(caps["drop"])[0] != "ALL" {
+		t.Errorf("capabilities = %v, want drop ALL and add SYS_PTRACE and DAC_OVERRIDE only", caps)
 	}
 	if got := at(envNamed(c, "NODE_NAME"), "valueFrom.fieldRef.fieldPath"); got != "spec.nodeName" {
 		t.Errorf("NODE_NAME comes from %v, want spec.nodeName", got)

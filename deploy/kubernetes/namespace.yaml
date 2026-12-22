@@ -4,3 +4,6 @@ metadata:
   name: jetlag-system
   labels:
     app.kubernetes.io/part-of: jetlag
+    # The node agent needs the host's PID namespace and SYS_PTRACE, which the
+    # baseline and restricted Pod Security levels forbid.
+    pod-security.kubernetes.io/enforce: privileged

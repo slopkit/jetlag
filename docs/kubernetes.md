@@ -18,7 +18,7 @@ Hunt / jetlag CLI ──► gateway (Deployment) ──► agent on node 1 ─�
                                            └─► agent on node 2 ──► ...
 ```
 
-- The **node agent** is `jetlag serve --node $NODE_NAME` as a DaemonSet with `hostPID: true` and `CAP_SYS_PTRACE` (no other privilege). For a `k8s:` Target it asks the Kubernetes API for the matching pods scheduled on its own node (`fieldSelector=spec.nodeName=...`), takes each container's ID from the pod status, and finds the processes whose `/proc/<pid>/cgroup` contains that ID. That works for containerd, CRI-O and Docker with either cgroup driver, and needs no runtime socket. The pause (sandbox) container is not in the pod status, so its process is never touched. Then it shifts them like any other process.
+- The **node agent** is `jetlag serve --node $NODE_NAME` as a DaemonSet with `hostPID: true`, `CAP_SYS_PTRACE` and `CAP_DAC_OVERRIDE` (no other privilege). The second opens `/proc/<pid>/mem` of a product that does not run as root. For a `k8s:` Target it asks the Kubernetes API for the matching pods scheduled on its own node (`fieldSelector=spec.nodeName=...`), takes each container's ID from the pod status, and finds the processes whose `/proc/<pid>/cgroup` contains that ID. That works for containerd, CRI-O and Docker with either cgroup driver, and needs no runtime socket. The pause (sandbox) container is not in the pod status, so its process is never touched. Then it shifts them like any other process.
 - The **gateway** is `jetlag serve --gateway`. It finds the agents (running pods of the DaemonSet, by label), sends the same request to all of them, and merges the answers: each process in a result carries its `pod` and `node`, because pids repeat across nodes. An agent it cannot reach is a warning and makes the result not OK. It serves `k8s:` Targets only; `pid:`, `tree:` and `cgroup:` Targets go to an agent.
 - Both read pods through the API server with their service account (`--kube-api URL` instead, such as `kubectl proxy`, for outside a cluster). Nothing is written to the cluster.
 
@@ -36,9 +36,9 @@ kubectl apply -k deploy/kubernetes        # or: kustomize with your image tag (s
 
 | File | What |
 |---|---|
-| `namespace.yaml` | `jetlag-system` |
+| `namespace.yaml` | `jetlag-system`, with the `privileged` Pod Security level, because the lower ones forbid what the agent needs |
 | `rbac/rbac.yaml` | service accounts; the agent may `get`/`list` pods cluster-wide (narrow it to Roles per namespace if needed), the gateway only in its own namespace |
-| `agent/daemonset.yaml` | the node agent: `hostPID`, `CAP_SYS_PTRACE` only, not privileged, runtime-default seccomp, read-only root |
+| `agent/daemonset.yaml` | the node agent: `hostPID`, `CAP_SYS_PTRACE` and `CAP_DAC_OVERRIDE` only, not privileged, runtime-default seccomp, read-only root |
 | `agent/networkpolicy.yaml` | optional: only the gateway reaches the agents |
 | `gateway/gateway.yaml` | Deployment (no privilege) and the Service `jetlag.jetlag-system:7420` |
 
@@ -54,7 +54,7 @@ The agents and the gateway refuse to listen beyond loopback without a token, and
 
 ## Limits and warnings
 
-- **Close to root on the node.** `hostPID` with `CAP_SYS_PTRACE` can change any process on the node. Deploy it to Controlled Environments only. Some clusters need an AppArmor or SELinux exception for ptrace, and `kernel.yama.ptrace_scope=3` makes it impossible.
+- **Close to root on the node.** `hostPID` with these capabilities can change any process on the node. Deploy it to Controlled Environments only. The default AppArmor and seccomp profiles of containerd allow it; SELinux was not tried. `kernel.yama.ptrace_scope=3` makes it impossible.
 - x86-64 nodes only (epochd). arm64 nodes: the DaemonSet pods would start and fail every injection.
 - Processes of a container that is not in the pod's `containerStatuses` yet are found on the next reconcile pass, not instantly.
 - Distroless and static binaries are fine; processes that call `prctl(PR_SET_DUMPABLE, 0)` and setuid programs are not.
@@ -62,12 +62,16 @@ The agents and the gateway refuse to listen beyond loopback without a token, and
 
 ## What was verified
 
-Everything runs without a cluster, because none could be started here (no `kind`/`k3d`/`k3s`, no sudo). The checks:
+On a real cluster, by `nix build .#kubernetes-test -L` ([`nix/kubernetes-test.nix`](../nix/kubernetes-test.nix)): k3s 2-node, containerd, in two NixOS VMs with AppArmor on, `RuntimeDefault` seccomp, and Pod Security at `baseline` by default. It applies `deploy/kubernetes` as it is and needs KVM. The product is a Node server with a child process, not root, with every capability dropped.
 
-- Parsing and resolution against a fake `/proc` and fake pod lists: containers matched through systemd and cgroupfs style paths, sidecars, a worker child, the pause container left out, pods on other nodes, pending pods, unknown containers, Jetlag's own process.
-- The pod client against an HTTP fake of the API server: path, label and field selectors, bearer token, errors.
-- The gateway against fake agents: merging, pids repeating across nodes, a dead agent, no agents, every agent refusing.
-- **For real on this machine:** a process in its own cgroup scope (`systemd-run --user --scope`) is found through its real `/proc/<pid>/cgroup` by the agent code, listing pods from a fake API server, shifted by 30 days, read back, and reset. See `TestK8sTargetAgainstARealProcessInItsOwnCgroup`.
-- The manifests: `kubectl kustomize` renders them, and a test checks the flags they pass exist, the names, labels and ports agree, and the agent has exactly `SYS_PTRACE`.
+- The agents run on both nodes, and `resolve` finds both processes of each pod through the API server and the kubelet's container IDs.
+- `shift`, `advance`, `freeze` and `reset` through the gateway reach every process on both nodes, and leave another Deployment alone.
+- A restarted container and a new replica are shifted without another call.
+- The optional NetworkPolicy keeps other pods away from the agents.
+- A node that is down makes the answer not OK and is named.
 
-Not verified: a real cluster (kubelet container IDs, the API server's TLS and RBAC, the DaemonSet scheduling, ptrace across a real container boundary under the runtime's seccomp and AppArmor). Run the steps above on a throwaway cluster before relying on it.
+The first runs found two defects, both fixed: the agent needs `CAP_DAC_OVERRIDE` for a product that does not run as root, and its namespace needs the `privileged` Pod Security level.
+
+Also covered by `go test`, without a cluster: resolution against a fake `/proc` and fake pod lists (systemd and cgroupfs paths, sidecars, pending pods), the pod client against an HTTP fake, the gateway against fake agents, a real process in its own cgroup scope, and the manifests.
+
+Not tried: CRI-O, Docker as the runtime, SELinux, and managed clusters.
