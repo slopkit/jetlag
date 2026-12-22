@@ -20,7 +20,7 @@ let
   root = ../.;
   # go.mod says go 1.27. An older nixpkgs (Rig's) has it as go_1_27 only.
   goToolchain = if lib.versionAtLeast go.version "1.27" then go else go_1_27;
-  version = "0.1.1";
+  version = "0.2.0";
   goSrc = lib.fileset.toSource {
     inherit root;
     fileset = lib.fileset.unions [
