@@ -1,6 +1,7 @@
 # One Jetlag node agent per node. It sees every process on the node (hostPID),
 # finds the ones in the pods a `k8s:` Target selects by matching container IDs
-# against /proc/<pid>/cgroup, and shifts them with ptrace (CAP_SYS_PTRACE).
+# against /proc/<pid>/cgroup, and shifts them with ptrace
+# (CAP_SYS_PTRACE and CAP_DAC_OVERRIDE).
 #
 # That is close to root on the node: only deploy it to a Controlled Environment.
 # The token Secret must exist first (see README).
@@ -67,9 +68,10 @@ spec:
               port: api
             initialDelaySeconds: 5
             periodSeconds: 10
-          # Not privileged: ptrace and process_vm_writev across containers need
-          # CAP_SYS_PTRACE and the host PID namespace, nothing else. Some
-          # clusters also need an AppArmor/SELinux exception for ptrace.
+          # Not privileged. Across containers, ptrace needs SYS_PTRACE and the
+          # host PID namespace. DAC_OVERRIDE opens /proc/<pid>/mem of a product
+          # that runs as another user: that file belongs to the product's user.
+          # The runtime's default seccomp and AppArmor profiles allow both.
           securityContext:
             privileged: false
             runAsUser: 0
@@ -77,7 +79,7 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-              add: ["SYS_PTRACE"]
+              add: ["SYS_PTRACE", "DAC_OVERRIDE"]
             seccompProfile:
               type: RuntimeDefault
           resources:

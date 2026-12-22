@@ -81,7 +81,7 @@ Injection uses `ptrace`. Jetlag can shift a process when:
 |---|---|
 | Jetlag started it (`jetlag run -- CMD`) | Nothing. Works with `ptrace_scope=1` (the usual default). |
 | Any other process of the same user (a service started by systemd or process-compose) | `CAP_SYS_PTRACE` on the `jetlag` binary: `sudo setcap cap_sys_ptrace+ep /path/to/jetlag`, once, or run as root. The path cannot be in the Nix store. |
-| Any process, any user | root, or the capability above, and the process must not be setuid or non-dumpable. |
+| Any process, any user | root, or `cap_sys_ptrace,cap_dac_override+ep` (the second opens `/proc/<pid>/mem` of another user's process), and the process must not be setuid or non-dumpable. |
 
 `kernel.yama.ptrace_scope=0` also works but weakens every process on the machine, so we do not recommend it. With `ptrace_scope=3` nothing works. `resolve` never needs a privilege. When an operation is refused, Jetlag says `permission_denied` for that process and prints this hint. Details and measurements: [docs/spikes/epochd.md](spikes/epochd.md).
 

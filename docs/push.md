@@ -5,7 +5,7 @@
 | Part | Needs | In Push? |
 |---|---|---|
 | Gateway (Deployment, port 7420, no privilege) | a `dockerfile` app with one component | **Yes**: [`deploy/push/deploy.nix`](../deploy/push/deploy.nix) |
-| Node agents (DaemonSet, `hostPID`, `CAP_SYS_PTRACE`) and RBAC | `DaemonSet`, `hostPID`, a service account and a Role | **No**: `deploy.nix` produces Deployments, with `privileged` as the only security option and no RBAC |
+| Node agents (DaemonSet, `hostPID`, `CAP_SYS_PTRACE`, `CAP_DAC_OVERRIDE`) and RBAC | `DaemonSet`, `hostPID`, a service account and a Role | **No**: `deploy.nix` produces Deployments, with `privileged` as the only security option and no RBAC |
 
 So the add-on is the gateway as a Push app, plus a kustomize overlay that applies the agents into the namespace Push creates for it. This repository does not change Push.
 

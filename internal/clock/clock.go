@@ -100,7 +100,7 @@ var (
 	// ErrProcessGone means the process exited before or during the operation.
 	ErrProcessGone = errors.New("process is gone")
 	// ErrPermission means the kernel refused ptrace or process memory access.
-	ErrPermission = errors.New("permission denied: Jetlag needs to be an ancestor of the process, or have CAP_SYS_PTRACE")
+	ErrPermission = errors.New("permission denied: Jetlag needs to be an ancestor of the process, or have CAP_SYS_PTRACE (and CAP_DAC_OVERRIDE for a process of another user)")
 	// ErrHooksLost means the process was injected but exec replaced its
 	// address space, so the hooks are gone and the process reads real time.
 	ErrHooksLost = errors.New("the process exec'd and lost its Injection")

@@ -185,7 +185,7 @@ func printResult(env Env, asJSON bool, res *control.Result, err error) error {
 		if !asJSON {
 			fmt.Fprintf(env.Stderr, "jetlag: %d of %d processes failed\n", res.Failed(), len(res.Processes))
 			if hasCode(res, "permission_denied") {
-				fmt.Fprintln(env.Stderr, "hint: Jetlag can only change processes it started (descendants) unless it runs as root or has CAP_SYS_PTRACE (setcap cap_sys_ptrace+ep). Start the target with `jetlag run -- CMD`, or see docs/spikes/epochd.md.")
+				fmt.Fprintln(env.Stderr, "hint: Jetlag can only change processes it started (descendants) unless it runs as root or has CAP_SYS_PTRACE (setcap cap_sys_ptrace+ep; add cap_dac_override for processes of other users). Start the target with `jetlag run -- CMD`, or see docs/spikes/epochd.md.")
 			}
 		}
 		return errFailed
