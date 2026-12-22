@@ -15,7 +15,7 @@ Requires Linux on x86-64 and `curl`. The release binary is self-extracting and n
 ```console
 $ curl -fsSL https://jetlag.slopkit.dev/install.sh | sh
 $ jetlag --version
-jetlag 0.1.1
+jetlag 0.2.0
 ```
 
 The script installs to `~/.local/bin`. `jetlag update` moves to the newest stable release.
