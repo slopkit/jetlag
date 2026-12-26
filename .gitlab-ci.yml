@@ -78,8 +78,14 @@ include:
   before_script:
     # A private git config for this job: a runner's ~/.gitconfig outlives the job,
     # and the expired tokens an earlier job wrote there would win over this one.
+    # git asks the helper, which reads the token from the environment: a token in
+    # a URL shows in `ps`. The url rule keeps the runner's own rewrite to such a
+    # URL out, because git takes the longest match.
     - export GIT_CONFIG_GLOBAL="$(mktemp)"
-    - git config --file "$GIT_CONFIG_GLOBAL" url."https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/".insteadOf "https://${CI_SERVER_HOST}/"
+    - |
+      git config --file "$GIT_CONFIG_GLOBAL" "credential.https://${CI_SERVER_HOST}.helper" \
+        '!f() { test "$1" = get || exit 0; echo username=gitlab-ci-token; echo "password=$CI_JOB_TOKEN"; }; f'
+    - git config --file "$GIT_CONFIG_GLOBAL" "url.https://${CI_SERVER_HOST}/.insteadOf" "https://${CI_SERVER_HOST}/"
 
 test:
   extends: .epochd-auth

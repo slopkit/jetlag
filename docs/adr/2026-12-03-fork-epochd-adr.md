@@ -17,7 +17,7 @@ Jetlag pins the fork by tag and commit in [`nix/epochd.json`](../../nix/epochd.j
 
 - **Dev shell:** `scripts/epochd.sh` clones the pin into `third_party/epochd` as a real git checkout, so a change to the fork is made, committed and pushed from there. It never overwrites uncommitted work or a checkout that is ahead of the pin.
 - **Nix:** `nix/package.nix` (callPackage-able, used by `flake.nix` and by Rig) fetches the pin with `builtins.fetchGit` (tag and `rev`, so it is pure) and copies it to `third_party/epochd` in the build's source. `epochdSrc` can be passed instead.
-- **Other builds:** `deploy/Dockerfile` runs `scripts/epochd.sh`; `EPOCHD_URL` carries a token URL.
+- **Other builds:** `deploy/Dockerfile` runs `scripts/epochd.sh`; `EPOCHD_URL` points at another repository, and the build secret `epochd_token` carries a token (never a token URL: it shows in `ps` and in the image history).
 
 Bumping the fork means tagging the `slopkit` branch and changing `tag` and `rev` in `nix/epochd.json`. When upstream takes the changes, Jetlag goes back to a plain `require` and the fork is archived. `scripts/rebuild-trampoline.sh` (moved out of `patches/`) rebuilds the trampoline blob in a checkout of the fork.
 
