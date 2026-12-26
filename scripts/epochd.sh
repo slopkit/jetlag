@@ -14,7 +14,7 @@
 #
 # The fork is an internal GitLab project: git needs credentials for it (for
 # example `glab auth login` with git operations enabled). EPOCHD_URL overrides
-# the repository URL, for a token URL in CI.
+# the repository URL. Do not put a token in it: arguments show in `ps`.
 # Needs git and jq.
 set -euo pipefail
 
