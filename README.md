@@ -1,5 +1,7 @@
 # Jetlag
 
+[![AI:X, written by AI](https://img.shields.io/badge/AI-EXECUTE-grey?style=flat&logoSize=auto&labelColor=13171f)](https://wito.dev/blog/my-ai-philosophy)
+
 Jetlag shifts the clock that running Linux processes see, without restarting them.
 
 [![Jetlag: time travel for deployments](https://jetlag.slopkit.dev/og-image.png)](https://jetlag.slopkit.dev/)
