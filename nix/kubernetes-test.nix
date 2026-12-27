@@ -8,7 +8,7 @@
   lib,
   dockerTools,
   jetlag,
-  nodejs-slim,
+  nodejs-slim_26,
   writeTextDir,
   writeText,
 }:
@@ -39,7 +39,7 @@ let
     name = "test.local/product";
     tag = "local";
     config.Entrypoint = [
-      (lib.getExe nodejs-slim)
+      (lib.getExe nodejs-slim_26)
       "${product}/product.js"
     ];
   };
@@ -277,7 +277,7 @@ testers.runNixOSTest {
 
     with subtest("the optional NetworkPolicy lets only the gateway reach the agents"):
         ip = server.succeed("kubectl -n jetlag-system get pod -l app.kubernetes.io/name=jetlag-agent --field-selector spec.nodeName=agent -o jsonpath='{.items[0].status.podIP}'")
-        reach = f"kubectl -n shop exec deploy/other -- ${lib.getExe nodejs-slim} -e 'fetch(\"http://{ip}:7420/healthz\", {{ signal: AbortSignal.timeout(3000) }}).then(() => process.exit(0), () => process.exit(1))'"
+        reach = f"kubectl -n shop exec deploy/other -- ${lib.getExe nodejs-slim_26} -e 'fetch(\"http://{ip}:7420/healthz\", {{ signal: AbortSignal.timeout(3000) }}).then(() => process.exit(0), () => process.exit(1))'"
         server.succeed(reach)
         server.succeed("kubectl apply -f ${../deploy/kubernetes/agent/networkpolicy.yaml}")
         server.wait_until_fails(reach, timeout=60)
