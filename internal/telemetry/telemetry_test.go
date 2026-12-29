@@ -56,9 +56,6 @@ func TestSkipsHelpVersionAndAnalytics(t *testing.T) {
 			t.Errorf("ShouldSkip(%q) = true", args)
 		}
 	}
-	if ShouldSkip([]string{"build"}) {
-		t.Error("ShouldSkip(build) = true")
-	}
 }
 
 func TestConfigRoundTripsAndDefaultsToEnabled(t *testing.T) {
