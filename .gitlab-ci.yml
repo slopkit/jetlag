@@ -90,6 +90,8 @@ include:
 test:
   extends: .epochd-auth
   stage: test
+  # Starts with protector:check instead of waiting for it.
+  needs: []
   tags: [nix]
   rules:
     - if: $CI_COMMIT_TAG
@@ -104,6 +106,7 @@ test:
 test:integration:
   extends: .epochd-auth
   stage: test
+  needs: []
   tags: [nix]
   allow_failure: true
   rules:
