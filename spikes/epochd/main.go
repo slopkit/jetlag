@@ -34,12 +34,6 @@ type feed struct {
 	n    int
 }
 
-func (f *feed) latest() reading {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.last
-}
-
 // fresh waits for a line that arrived after the call and returns it.
 func (f *feed) fresh() reading {
 	f.mu.Lock()

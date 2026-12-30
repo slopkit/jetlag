@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -105,15 +106,11 @@ func lifecycle(t *testing.T, c *child) {
 func errString(res *control.Result) error {
 	for _, p := range res.Processes {
 		if p.Error != nil {
-			return &stringError{p.Error.Message}
+			return errors.New(p.Error.Message)
 		}
 	}
 	return nil
 }
-
-type stringError struct{ s string }
-
-func (e *stringError) Error() string { return e.s }
 
 func TestLifecycleStaticGoBinary(t *testing.T) {
 	lifecycle(t, goTarget(t))
@@ -162,9 +159,8 @@ func TestResetOfAnUntouchedProcessIsANoOp(t *testing.T) {
 
 func TestShiftOfAMissingProcessIsNotFound(t *testing.T) {
 	_, err := newService().Shift(bg, control.ShiftRequest{Target: "pid:4194303", Offset: "1d"})
-	var ce *control.Error
 	if e, ok := err.(*control.Error); !ok || e.Code != control.CodeNotFound {
-		t.Errorf("err = %v (%T) %v", err, err, ce)
+		t.Errorf("err = %v (%T)", err, err)
 	}
 }
 

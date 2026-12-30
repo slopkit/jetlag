@@ -115,11 +115,6 @@ func (g *Gateway) result(ctx context.Context, spec string, call func(context.Con
 		merged.Skipped = append(merged.Skipped, r.out.Skipped...)
 		merged.Warnings = append(merged.Warnings, r.out.Warnings...)
 	}
-	for _, r := range replies {
-		if r.err != nil {
-			merged.OK = false
-		}
-	}
 	merged.Warnings = dedupe(merged.Warnings)
 	if len(merged.Processes) == 0 {
 		merged.Warnings = append(merged.Warnings, fmt.Sprintf("no process of %s was found on any of %d nodes", spec, len(replies)))

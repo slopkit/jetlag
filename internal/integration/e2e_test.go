@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -21,7 +22,6 @@ import (
 	"time"
 )
 
-// buildJetlag compiles the CLI once per test binary run.
 var (
 	buildOnce sync.Once
 	jetlagBin string
@@ -40,7 +40,7 @@ func jetlag(t *testing.T) string {
 		cmd := exec.Command("go", "build", "-o", jetlagBin, "gitlab.techtailors.net/slopkit/jetlag/cmd/jetlag")
 		cmd.Dir = repoRoot(t)
 		if b, err := cmd.CombinedOutput(); err != nil {
-			buildErr = &stringError{"go build: " + err.Error() + "\n" + string(b)}
+			buildErr = errors.New("go build: " + err.Error() + "\n" + string(b))
 		}
 	})
 	if buildErr != nil {
