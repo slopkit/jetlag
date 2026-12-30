@@ -100,7 +100,6 @@ let
             kind = "PodSecurityConfiguration";
             defaults = {
               enforce = "baseline";
-              enforce-version = "latest";
             };
             exemptions.namespaces = [ "kube-system" ];
           };

@@ -61,14 +61,6 @@ type Desired struct {
 	Monotonic bool
 }
 
-// DesiredOf converts a read State into the Desired that would reproduce it.
-func DesiredOf(s State) Desired {
-	if s.Mode == Frozen {
-		return Desired{Frozen: true, At: s.At, Monotonic: s.Monotonic}
-	}
-	return Desired{Offset: s.Offset, Monotonic: s.Monotonic}
-}
-
 // Backend reads and writes the Wall Clock of a single process.
 type Backend interface {
 	// Read returns the state of pid. A process without hooks reads as Real

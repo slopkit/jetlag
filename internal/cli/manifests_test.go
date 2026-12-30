@@ -105,7 +105,6 @@ func flagsParse(t *testing.T, c manifest) {
 	fs := newFlags("serve", Env{Stderr: io.Discard, Getenv: func(string) string { return "" }})
 	sf.bind(fs, Env{Getenv: func(string) string { return "" }}, "127.0.0.1:7420")
 	kf.bind(fs, Env{Getenv: func(string) string { return "" }})
-	fs.SetOutput(io.Discard)
 	if err := fs.Parse(args[1:]); err != nil {
 		t.Fatalf("`jetlag %s` is not valid: %v", strings.Join(args, " "), err)
 	}
