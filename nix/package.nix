@@ -1,6 +1,6 @@
-# The `jetlag` CLI. `callPackage`-able on its own, so other repos (the Rig
-# `jetlag` layer) can build it from a checkout of this one without evaluating
-# its flake.
+# The `jetlag` CLI. `callPackage`-able on its own, so the Rig layer
+# (rig/layers/jetlag) and other repos can build it without evaluating this
+# repository's flake.
 #
 # go.mod replaces epochd with ./third_party/epochd, the slopkit/epochd fork at
 # the pin in epochd.json (scripts/epochd.sh does the same checkout in the dev
