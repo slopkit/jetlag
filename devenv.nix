@@ -2,7 +2,10 @@
 {
   # Jetlag wraps epochd (Go) and adds slopkit packaging.
   languages.go.enable = true;
-  languages.rust.enable = true;
+  languages.rust = {
+    enable = true;
+    toolchainFile = ./rust-toolchain.toml;
+  };
 
   packages = with pkgs; [
     curl
