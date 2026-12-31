@@ -7,6 +7,7 @@
 # shell). The fork is an internal GitLab project: evaluating this needs git
 # credentials for it, unless `epochdSrc` is passed in.
 { lib, buildGoModule, go, go_1_27 ? null, runCommand
+, removeReferencesTo, tzdata, iana-etc, mailcap
 , epochdSrc ? (
     let pin = lib.importJSON ./epochd.json; in
     builtins.fetchGit {
@@ -51,6 +52,20 @@ in
     # The integration tests ptrace real processes; run the suite in the dev
     # shell (`go test ./...`), not in the sandbox.
     doCheck = false;
+    # nixpkgs' Go compiles in the store paths of tzdata, iana-etc and mailcap
+    # (time zones, /etc/protocols and /etc/services, mime.types). The released
+    # binary runs in place on hosts without /nix/store (cram.toml: relocatable),
+    # where those paths never exist, yet they were 3 of the 4 store paths in
+    # the artifact: 289,065 of 9,656,167 bytes, and a first run unpacked
+    # 12.8 MB instead of 10.2 MB. Without them time zones still come from the
+    # host's zoneinfo. A port given by a name outside Go's own table
+    # (`--listen :http-alt`) only ever resolved where that iana-etc path
+    # existed, in a Nix-built image: it needs a number there now.
+    nativeBuildInputs = [ removeReferencesTo ];
+    postFixup = ''
+      remove-references-to -t ${tzdata} -t ${iana-etc} -t ${mailcap} $out/bin/jetlag
+    '';
+    disallowedReferences = [ tzdata iana-etc mailcap ];
     meta = {
       description = "Shifts the clock that running processes see, without restarting them (wraps epochd)";
       mainProgram = "jetlag";
