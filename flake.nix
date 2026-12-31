@@ -10,6 +10,10 @@
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
     in
     {
+      # The Rig layer, for a workspace that has this repository as an archive
+      # (`rig publish`). From git, take `?dir=rig/layers/jetlag`: it has no inputs.
+      layer = import ./rig/layers/jetlag;
+
       packages = forAllSystems (
         pkgs:
         let
