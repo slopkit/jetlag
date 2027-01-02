@@ -59,6 +59,9 @@ type Desired struct {
 	At     time.Time     // used when Frozen
 	// Monotonic also moves the monotonic clocks (a Monotonic Shift).
 	Monotonic bool
+	// Wake ends the kernel waits a jump forward makes due, and takes the jump off
+	// longer ones. It is about this one write and needs Monotonic.
+	Wake bool
 }
 
 // Backend reads and writes the Wall Clock of a single process.
@@ -74,17 +77,27 @@ type Backend interface {
 	Uninstall(pid int) error
 }
 
+// Binder is a Backend that can tell whether the waits a process starts are kept
+// to length under a Monotonic Shift.
+type Binder interface {
+	// Bound reports whether Jetlag stays attached to pid and translates the
+	// deadlines it waits for.
+	Bound(pid int) bool
+}
+
 // Tree is a command Start launched and the processes it started. Every
 // process of it is shifted from its first instruction.
 type Tree interface {
-	// Done is closed when the command has exited, or following has stopped
-	// (after Reset).
+	// Done is closed when the command has exited, or following has stopped.
 	Done() <-chan struct{}
 	// Exit returns the shell-style exit code (128+signal when killed) of the
 	// command, and false when Jetlag did not see it exit: following stopped
 	// first, so the caller waits for the process itself.
 	Exit() (code int, ok bool)
-	// Stop detaches from the processes and leaves them running as they are.
+	// Bound lists the processes that have had a Monotonic Shift. They cannot run
+	// without Jetlag attached: Stop, and Jetlag's own end, kills them.
+	Bound() []int
+	// Stop detaches from the other processes and leaves them running as they are.
 	Stop() error
 }
 

@@ -45,7 +45,9 @@ in
   jetlag = (buildGoModule.override { go = goToolchain; }) {
     pname = "jetlag";
     inherit version src;
-    vendorHash = "sha256-dxo7jRuM5OCSw43ruH23Xka/8Amx2L3NaVxp7Jrp3SQ=";
+    # The vendored modules include the fork: a new pin in epochd.json needs a new
+    # hash here. With the old one, Nix builds against the old fork.
+    vendorHash = "sha256-EX3U2sukXW2wEKOt7t2PE+zvFfwVcBf5ssq+S1MJgQA=";
     subPackages = [ "cmd/jetlag" ];
     env.CGO_ENABLED = "0";
     ldflags = [ "-s" "-w" "-X gitlab.techtailors.net/slopkit/jetlag/internal/cli.Version=${version}" ];

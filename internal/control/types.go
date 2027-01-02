@@ -57,6 +57,10 @@ type ShiftRequest struct {
 	// their variants move with the Wall Clock. Off by default; see
 	// docs/monotonic.md for what it does to timers.
 	Monotonic bool `json:"monotonic,omitempty"`
+	// Wake also ends the waits in the kernel that a jump forward makes due, and
+	// shortens longer ones by the jump. It implies Monotonic, and cannot be
+	// combined with Freeze.
+	Wake bool `json:"wake,omitempty"`
 }
 
 // FreezeRequest freezes a Target.
@@ -72,6 +76,9 @@ type AdvanceRequest struct {
 	Target string `json:"target"`
 	// By is the amount to advance, such as "1h" or "-30m".
 	By string `json:"by"`
+	// Wake ends the waits in the kernel the advance makes due, like
+	// ShiftRequest.Wake. Every process must have a Monotonic Shift.
+	Wake bool `json:"wake,omitempty"`
 }
 
 // ProcessState is one process after an operation (or in a status read).

@@ -34,6 +34,9 @@ func TestMain(m *testing.M) {
 	case "print":
 		printClock()
 		return
+	case "wait":
+		waitWhenTold()
+		return
 	case "spawn":
 		cmd := exec.Command(os.Args[0])
 		cmd.Env = append(os.Environ(), "JETLAG_TARGET=print")
@@ -45,7 +48,28 @@ func TestMain(m *testing.M) {
 	}
 	// The jetlag binaries these tests start must never send telemetry.
 	_ = os.Setenv("DO_NOT_TRACK", "1")
-	os.Exit(m.Run())
+	code := m.Run()
+	for _, dir := range buildDirs {
+		_ = os.RemoveAll(dir)
+	}
+	os.Exit(code)
+}
+
+// buildDirs are the directories the tests built programs in.
+var (
+	buildDirs   []string
+	buildDirsMu sync.Mutex
+)
+
+// buildDir makes a directory that is removed when all tests are done.
+func buildDir(name string) (string, error) {
+	dir, err := os.MkdirTemp("", name)
+	if err == nil {
+		buildDirsMu.Lock()
+		defer buildDirsMu.Unlock()
+		buildDirs = append(buildDirs, dir)
+	}
+	return dir, err
 }
 
 func printClock() {

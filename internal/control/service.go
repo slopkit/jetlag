@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -131,6 +134,9 @@ func (s *Service) Shift(_ context.Context, req ShiftRequest) (*Result, error) {
 	if (req.Offset == "") == (req.At == "") {
 		return nil, invalid("exactly one of offset and at is required")
 	}
+	if req.Wake && req.Freeze {
+		return nil, invalid("wake cannot be combined with freeze: a Freeze makes no wait due. Shift with wake first, then freeze")
+	}
 	now := s.now()
 	var offset time.Duration
 	if req.Offset != "" {
@@ -146,7 +152,7 @@ func (s *Service) Shift(_ context.Context, req ShiftRequest) (*Result, error) {
 		}
 		offset = at.Sub(now)
 	}
-	want := clock.Desired{Offset: offset, Monotonic: req.Monotonic}
+	want := clock.Desired{Offset: offset, Monotonic: req.Monotonic || req.Wake, Wake: req.Wake}
 	if req.Freeze {
 		want = clock.Desired{Frozen: true, At: now.Add(offset), Monotonic: req.Monotonic}
 	}
@@ -157,14 +163,42 @@ func (s *Service) Shift(_ context.Context, req ShiftRequest) (*Result, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := s.newResult(t, res, now)
-	for _, p := range res.Processes {
-		out.Processes = append(out.Processes, s.observe(p, now, func() error { return s.Backend.Apply(p.PID, want) }))
-	}
+	s.each(t, res, func(p target.Process) {
+		ps := s.observe(p, now, func() error { return s.Backend.Apply(p.PID, want) })
+		out.add(ps, req.Wake)
+	})
 	s.setWatch(t, want)
 	s.warnNotContinuous(out, t)
+	s.warnNewWaits(out)
 	finish(out)
 	return out, nil
 }
+
+// each calls f for the processes of res, and for a tree also for those started
+// meanwhile: a fork copies the clock its parent has at that moment, so a child
+// forked just before its parent's turn would be left behind.
+func (s *Service) each(t target.Target, res target.Resolution, f func(target.Process)) {
+	seen := map[int]bool{}
+	for round := 0; ; round++ {
+		more := false
+		for _, p := range res.Processes {
+			if !seen[p.PID] {
+				seen[p.PID], more = true, true
+				f(p)
+			}
+		}
+		if !more || t.Kind != target.Tree || round == maxRounds {
+			return
+		}
+		var err error
+		if res, err = s.Resolver.Resolve(t); err != nil {
+			return
+		}
+	}
+}
+
+// maxRounds bounds how often each looks for new processes.
+const maxRounds = 5
 
 // Freeze implements Controller.
 func (s *Service) Freeze(_ context.Context, req FreezeRequest) (*Result, error) {
@@ -200,9 +234,9 @@ func (s *Service) Freeze(_ context.Context, req FreezeRequest) (*Result, error) 
 	}
 	want := clock.Desired{Frozen: true, At: at, Monotonic: mono}
 	out := s.newResult(t, res, now)
-	for _, p := range res.Processes {
+	s.each(t, res, func(p target.Process) {
 		out.Processes = append(out.Processes, s.observe(p, now, func() error { return s.Backend.Apply(p.PID, want) }))
-	}
+	})
 	s.setWatch(t, want)
 	s.warnNotContinuous(out, t)
 	finish(out)
@@ -211,7 +245,7 @@ func (s *Service) Freeze(_ context.Context, req FreezeRequest) (*Result, error) 
 
 // Unfreeze implements Controller.
 func (s *Service) Unfreeze(_ context.Context, req TargetRequest) (*Result, error) {
-	return s.change(req.Target, func(st clock.State, now time.Time) (clock.Desired, bool) {
+	return s.change(req.Target, false, func(st clock.State, now time.Time) (clock.Desired, bool) {
 		if st.Mode != clock.Frozen {
 			return clock.Desired{}, false // nothing to unfreeze
 		}
@@ -225,8 +259,10 @@ func (s *Service) Advance(_ context.Context, req AdvanceRequest) (*Result, error
 	if err != nil {
 		return nil, invalid("by: %v", err)
 	}
-	return s.change(req.Target, func(st clock.State, now time.Time) (clock.Desired, bool) {
-		return advanced(st, by), true
+	return s.change(req.Target, req.Wake, func(st clock.State, now time.Time) (clock.Desired, bool) {
+		d := advanced(st, by)
+		d.Wake = req.Wake
+		return d, true
 	})
 }
 
@@ -239,8 +275,9 @@ func advanced(st clock.State, by time.Duration) clock.Desired {
 	return clock.Desired{Offset: st.Offset + by, Monotonic: st.Monotonic}
 }
 
-// change applies a per-process transformation of the current state.
-func (s *Service) change(spec string, f func(clock.State, time.Time) (clock.Desired, bool)) (*Result, error) {
+// change applies a per-process transformation of the current state. With wake, f
+// asks for waits to be ended, which every process must be able to have.
+func (s *Service) change(spec string, wake bool, f func(clock.State, time.Time) (clock.Desired, bool)) (*Result, error) {
 	t, res, err := s.resolve(spec)
 	if err != nil {
 		return nil, err
@@ -248,14 +285,30 @@ func (s *Service) change(spec string, f func(clock.State, time.Time) (clock.Desi
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
+	if wake {
+		for _, p := range res.Processes {
+			if st, err := s.Backend.Read(p.PID); err == nil && !st.Monotonic {
+				return nil, invalid("advance with wake needs a Monotonic Shift, and process %d (%s) has none: use shift with wake (jetlag shift --wake) instead. Nothing was changed", p.PID, p.Comm)
+			}
+		}
+	}
 	out := s.newResult(t, res, now)
 	var remembered *clock.Desired
+	first := map[int]bool{}
 	for _, p := range res.Processes {
+		first[p.PID] = true
+	}
+	var given []clock.Desired
+	s.each(t, res, func(p target.Process) {
 		st, rerr := s.Backend.Read(p.PID)
 		var op func() error
 		if rerr == nil {
-			if want, ok := f(st, now); ok {
+			// A process started meanwhile may have copied the clock its parent got
+			// from this very change.
+			done := !first[p.PID] && slices.ContainsFunc(given, func(d clock.Desired) bool { return matches(st, d) })
+			if want, ok := f(st, now); ok && !done {
 				op = func() error { return s.Backend.Apply(p.PID, want) }
+				given = append(given, want)
 				if remembered == nil {
 					remembered = &want
 				}
@@ -263,16 +316,30 @@ func (s *Service) change(spec string, f func(clock.State, time.Time) (clock.Desi
 		} else {
 			op = func() error { return rerr }
 		}
-		out.Processes = append(out.Processes, s.observe(p, now, op))
-	}
+		out.add(s.observe(p, now, op), wake)
+	})
 	if remembered != nil {
 		s.setWatch(t, *remembered)
 	} else if len(res.Processes) == 0 {
 		s.adjustWatch(t, now, f)
 	}
 	s.warnNotContinuous(out, t)
+	if wake {
+		s.warnNewWaits(out)
+	}
 	finish(out)
 	return out, nil
+}
+
+// matches reports whether a process in state st has the clock d asks for.
+func matches(st clock.State, d clock.Desired) bool {
+	if st.Monotonic != d.Monotonic || (st.Mode == clock.Frozen) != d.Frozen {
+		return false
+	}
+	if d.Frozen {
+		return st.At.Equal(d.At)
+	}
+	return st.Offset == d.Offset
 }
 
 // Reset implements Controller.
@@ -285,9 +352,9 @@ func (s *Service) Reset(_ context.Context, req TargetRequest) (*Result, error) {
 	defer s.mu.Unlock()
 	now := s.now()
 	out := s.newResult(t, res, now)
-	for _, p := range res.Processes {
+	s.each(t, res, func(p target.Process) {
 		out.Processes = append(out.Processes, s.observe(p, now, func() error { return s.Backend.Uninstall(p.PID) }))
-	}
+	})
 	delete(s.watches, t.String())
 	finish(out)
 	return out, nil
@@ -295,6 +362,16 @@ func (s *Service) Reset(_ context.Context, req TargetRequest) (*Result, error) {
 
 func (s *Service) newResult(t target.Target, res target.Resolution, now time.Time) *Result {
 	return &Result{Target: t.String(), Now: now, Processes: []ProcessState{}, Skipped: res.Skipped, Warnings: append([]string(nil), res.Notes...)}
+}
+
+// add appends a process. With wake, one that is gone is no failure: it ran on and
+// exited because its wait, or that of a process it waited for, ended.
+func (r *Result) add(ps ProcessState, wake bool) {
+	if wake && ps.Error != nil && ps.Error.Code == "process_gone" {
+		r.Skipped = append(r.Skipped, target.Skipped{PID: ps.PID, Comm: ps.Comm, Reason: "exited after it was woken"})
+		return
+	}
+	r.Processes = append(r.Processes, ps)
 }
 
 func finish(r *Result) {
@@ -310,6 +387,30 @@ func (s *Service) warnNotContinuous(r *Result, t target.Target) {
 	if t.Kind == target.Cgroup && len(r.Processes) == 0 {
 		r.Warnings = append(r.Warnings, "the cgroup has no shiftable processes right now")
 	}
+}
+
+// warnNewWaits adds the warning that waits which start under a Monotonic Shift take
+// too long in processes Jetlag does not stay attached to.
+func (s *Service) warnNewWaits(r *Result) {
+	binder, _ := s.Backend.(clock.Binder)
+	var pids []string
+	for _, p := range r.Processes {
+		if p.Error == nil && p.Monotonic && p.OffsetSeconds != 0 && (binder == nil || !binder.Bound(p.PID)) {
+			pids = append(pids, strconv.Itoa(p.PID))
+		}
+	}
+	if len(pids) == 0 {
+		return
+	}
+	who := "process " + pids[0]
+	if n := len(pids); n > 1 {
+		who = fmt.Sprintf("%d processes (%s", n, strings.Join(pids[:min(n, 5)], ", "))
+		if n > 5 {
+			who += ", ..."
+		}
+		who += ")"
+	}
+	r.Warnings = append(r.Warnings, "Jetlag does not stay attached to "+who+": a wait started from now on with an absolute deadline (Python's time.sleep, Rust's recv_timeout) lasts longer by the Offset, or ends at once if the Offset is negative. Start the program with jetlag run to keep new waits to their length")
 }
 
 // observe runs op (if any) on the process and reports its resulting state.
@@ -373,6 +474,7 @@ func (s *Service) setWatch(t target.Target, d clock.Desired) {
 	if s.watches == nil {
 		s.watches = map[string]watch{}
 	}
+	d.Wake = false // the wait a process is in when it joins is not to be cut short
 	s.watches[t.String()] = watch{target: t, desired: d}
 }
 

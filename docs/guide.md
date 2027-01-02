@@ -15,7 +15,7 @@ go build -o bin/jetlag ./cmd/jetlag
 
 Or with Nix: `nix build .#jetlag` (Linux x86-64). [`nix/package.nix`](../nix/package.nix) is `callPackage`-able, so the Rig layer below and other repos build Jetlag from a checkout without evaluating the flake. A tag `X.Y.Z` releases a self-extracting binary through the `slopkit/cram` release component ([`cram.toml`](../cram.toml), [`.gitlab-ci.yml`](../.gitlab-ci.yml)); see [Releasing](#releasing). `nix/package.nix` carries the version `jetlag version` prints.
 
-Jetlag builds against [`slopkit/epochd`](https://gitlab.techtailors.net/slopkit/epochd), our fork of epochd `v0.8.1` with three changes (Monotonic Shift, Reset that uninstalls, following children; see its `SLOPKIT.md`), pinned by tag and commit in [`nix/epochd.json`](../nix/epochd.json). `scripts/epochd.sh` checks the pin out into `third_party/epochd`, which `go.mod` replaces epochd with; the dev shell runs it on entry (the first run needs network and git credentials for the internal GitLab). To change epochd, commit in that checkout, push to the fork's `slopkit` branch, tag it and move the pin. `scripts/rebuild-trampoline.sh` rebuilds the trampoline blob after a change to its C source. See the [ADR](adr/2026-12-03-fork-epochd-adr.md).
+Jetlag builds against [`slopkit/epochd`](https://gitlab.techtailors.net/slopkit/epochd), our fork of epochd `v0.8.1` with four changes (Monotonic Shift, Reset that uninstalls, following children, waits; see its `SLOPKIT.md`), pinned by tag and commit in [`nix/epochd.json`](../nix/epochd.json). `scripts/epochd.sh` checks the pin out into `third_party/epochd`, which `go.mod` replaces epochd with; the dev shell runs it on entry (the first run needs network and git credentials for the internal GitLab). To change epochd, commit in that checkout, push to the fork's `slopkit` branch, tag it and move the pin. `scripts/rebuild-trampoline.sh` rebuilds the trampoline blob after a change to its C source. See the [ADR](adr/2026-12-03-fork-epochd-adr.md).
 
 ### The Rig layer
 
@@ -36,6 +36,7 @@ jetlag resolve --target cgroup:/app.slice      # dry run: which processes would 
 jetlag shift   --target pid:4242 --offset 30d  # 30 days ahead, still running
 jetlag shift   --target pid:4242 --at 2030-01-01T00:00:00Z --freeze
 jetlag shift   --target tree:4242 --offset 30d --monotonic   # monotonic clocks too, see docs/monotonic.md
+jetlag shift   --target tree:4242 --offset 11m --wake        # and end the sleeps and timeouts that are due by then
 jetlag freeze  --target pid:4242               # stop where it is now (or --at TIME)
 jetlag advance --target pid:4242 1h            # move the clock (frozen or running) by 1h
 jetlag unfreeze --target pid:4242              # run again from the frozen instant
@@ -54,6 +55,18 @@ Add `--json` for machine output. Exit codes: `0` ok, `1` failed (for some or all
 
 There is no state to keep: each process holds its own shift, so any `jetlag` can `status`, `advance` or `reset` what another one shifted. A **Monotonic Shift** (`--monotonic`) also moves `CLOCK_MONOTONIC` and `CLOCK_BOOTTIME`. It is opt-in and has sharp edges: read [docs/monotonic.md](monotonic.md).
 
+### Skip a sleep or a timeout
+
+A process that is in `sleep 600`, or waits for a response with a 10-minute timeout, does not notice a shift by itself. `--wake` ends the waits the jump makes due, and shortens longer ones by the jump:
+
+```sh
+jetlag run --listen 127.0.0.1:7420 -- ./my-server
+jetlag shift --server http://127.0.0.1:7420 --target child --offset 11m --wake
+jetlag advance --server http://127.0.0.1:7420 --target child --wake 1h   # again, an hour further
+```
+
+`--wake` on `shift` implies `--monotonic`. Start the program with `jetlag run` if you can: only then do the waits it starts after the shift last as long as they should ([details](monotonic.md#waits)).
+
 ### Start a program already shifted
 
 ```sh
@@ -70,7 +83,7 @@ curl -s -X POST http://127.0.0.1:7420/v1/shift -H 'Content-Type: application/jso
 jetlag status --server http://127.0.0.1:7420 --target child
 ```
 
-`jetlag run` follows the processes the program starts: a fork copies the shift, and a program that execs (a shell script, `cargo run`, `make`) is shifted again from its first instruction. So `jetlag run --offset 30d -- cargo run` shifts the program cargo starts. `--no-follow` shifts only the command itself. With an API, `child` means the command and everything it started (`tree:<pid>`); `reset` on it ends the following and takes the Injection out of every process, and a later shift covers the processes that exist then.
+`jetlag run` follows the processes the program starts: a fork copies the shift, and a program that execs (a shell script, `cargo run`, `make`) is shifted again from its first instruction. So `jetlag run --offset 30d -- cargo run` shifts the program cargo starts. `--no-follow` shifts only the command itself. With an API, `child` means the command and everything it started (`tree:<pid>`); `reset` on it ends the following and takes the Injection out of every process, and a later shift covers the processes that exist then. After a Monotonic Shift this is different: Jetlag stays attached to the program until it exits, `reset` leaves the Injection in at an Offset of zero, and the program does not outlive Jetlag ([why](monotonic.md#a-wait-that-starts-later)).
 
 ### Serve the API
 
@@ -136,6 +149,6 @@ To add a file that carries the release version, list it in `version_files` in [`
 devenv shell -- go test ./...
 ```
 
-`internal/integration` builds the binary, starts real Go and Rust processes and checks the time they print while it shifts, freezes, advances and resets them. The tests skip themselves where `ptrace` is not allowed, and the Rust one where `cargo` is missing (or with `-short`).
+`internal/integration` builds the binary, starts real Go and Rust processes and checks the time they print while it shifts, freezes, advances and resets them. It also times the waits of Go, Rust, Python, Node and bash programs. The tests skip themselves where `ptrace` is not allowed, and the programs whose toolchain is missing.
 
 The tests never send telemetry: `internal/cli` points it at a local test server, the integration tests set `DO_NOT_TRACK=1` for the binaries they start, and CI sets it for every job.

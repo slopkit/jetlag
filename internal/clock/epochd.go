@@ -3,9 +3,14 @@
 package clock
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -33,6 +38,44 @@ func followerOf(pid int) *inject.Follower {
 	return nil
 }
 
+// followerFor is the Follower that is to shift pid: the one that follows it, or
+// for a Monotonic Shift also the one of the tree it belongs to. A tree is let go
+// of by a Reset, and a process that a thread other than the main one started is not
+// followed from the beginning.
+func followerFor(pid int, d Desired) *inject.Follower {
+	f := followerOf(pid)
+	if f != nil || !d.Monotonic {
+		return f
+	}
+	followers.mu.Lock()
+	defer followers.mu.Unlock()
+	for p, steps := pid, 0; p > 1 && steps < 1000; steps++ {
+		if f := followers.m[p]; f != nil {
+			select {
+			case <-f.Done():
+			default:
+				return f
+			}
+		}
+		p = parentOf(p)
+	}
+	return nil
+}
+
+// parentOf reads the parent pid from /proc/<pid>/stat, or returns 0.
+func parentOf(pid int) int {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0
+	}
+	fields := strings.Fields(string(b[bytes.LastIndexByte(b, ')')+1:]))
+	if len(fields) < 2 {
+		return 0
+	}
+	ppid, _ := strconv.Atoi(fields[1])
+	return ppid
+}
+
 func stateOf(d Desired) inject.State {
 	return inject.State{Frozen: d.Frozen, At: d.At, Offset: d.Offset, Monotonic: d.Monotonic}
 }
@@ -46,7 +89,10 @@ type Epochd struct {
 	Now func() time.Time
 }
 
-var _ Backend = Epochd{}
+var (
+	_ Backend = Epochd{}
+	_ Binder  = Epochd{}
+)
 
 func (e Epochd) now() time.Time {
 	if e.Now != nil {
@@ -62,7 +108,7 @@ func (e Epochd) Read(pid int) (State, error) {
 		return State{Mode: Real}, nil
 	}
 	if err != nil {
-		return State{}, mapError(err)
+		return State{}, mapError(ifGone(pid, err))
 	}
 	buf := make([]byte, trampoline.StateSize)
 	if _, err := procmem.ReadMem(pid, h.StateAddr, buf); err != nil {
@@ -94,19 +140,20 @@ func (e Epochd) Read(pid int) (State, error) {
 // Apply implements Backend. A process of a followed tree is set through its
 // Follower, so a process that execs later keeps the shift.
 func (e Epochd) Apply(pid int, d Desired) error {
-	if f := followerOf(pid); f != nil {
-		return mapError(f.Set(pid, stateOf(d)))
+	if f := followerFor(pid, d); f != nil {
+		err := f.Shift(pid, stateOf(d), d.Wake)
+		if !errors.Is(err, inject.ErrNotFollowed) {
+			return mapError(ifGone(pid, err))
+		}
 	}
-	h, err := inject.Adopt(pid)
-	switch {
-	case err == nil:
-		return mapError(h.SetState(stateOf(d)))
-	case errors.Is(err, inject.ErrNotInjected):
-		_, err = inject.Inject(pid, stateOf(d))
-		return mapError(err)
-	default:
-		return mapError(err)
-	}
+	_, err := inject.Shift(pid, stateOf(d), d.Wake)
+	return mapError(ifGone(pid, err))
+}
+
+// Bound implements Binder.
+func (e Epochd) Bound(pid int) bool {
+	f := followerOf(pid)
+	return f != nil && slices.Contains(f.Bound(), pid)
 }
 
 // Uninstall implements Backend.
@@ -114,12 +161,28 @@ func (e Epochd) Apply(pid int, d Desired) error {
 // For a followed tree the first call ends the following and uninstalls the
 // whole tree (ptrace cannot be attached twice, so it must stop first); the
 // calls for its other processes then find nothing left to do.
+//
+// Once a process of the tree has had a Monotonic Shift, it must be followed until
+// it exits (see inject.Follower), so each process is reset by itself: one that
+// had such a shift keeps its Injection, with an Offset of zero.
 func (e Epochd) Uninstall(pid int) error {
 	if f := followerOf(pid); f != nil {
+		if len(f.Bound()) > 0 {
+			return mapError(f.ResetProcess(pid))
+		}
 		return mapError(f.Reset())
 	}
 	_, err := inject.Reset(pid)
 	return mapError(err)
+}
+
+// ifGone adds ESRCH to an error from a process that has exited: what fails first
+// depends on how far it got, such as the vDSO missing from an empty list of maps.
+func ifGone(pid int, err error) error {
+	if err == nil || errors.Is(err, syscall.ESRCH) || !procmem.TaskExited(procmem.LiveTask(pid)) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", syscall.ESRCH, err)
 }
 
 // mapError turns epochd and kernel errors into the package's sentinels, and
@@ -169,6 +232,7 @@ type tree struct{ f *inject.Follower }
 
 func (t tree) Done() <-chan struct{} { return t.f.Done() }
 func (t tree) Stop() error           { return t.f.Stop() }
+func (t tree) Bound() []int          { return t.f.Bound() }
 func (t tree) Exit() (int, bool) {
 	ws, reaped := t.f.Wait()
 	if !reaped {

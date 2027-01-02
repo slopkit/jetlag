@@ -110,6 +110,32 @@ func TestShiftAtAndMonotonicAreForwarded(t *testing.T) {
 	}
 }
 
+func TestWakeIsForwarded(t *testing.T) {
+	rec := &recorder{result: goodResult()}
+	invoke(t, rec, nil, "shift", "--target", "pid:7", "--offset", "1h", "--wake")
+	if got := rec.req.(control.ShiftRequest); got != (control.ShiftRequest{Target: "pid:7", Offset: "1h", Wake: true}) {
+		t.Errorf("shift request = %+v", got)
+	}
+	invoke(t, rec, nil, "advance", "--wake", "1h", "--target", "pid:7")
+	if got := rec.req.(control.AdvanceRequest); got != (control.AdvanceRequest{Target: "pid:7", By: "1h", Wake: true}) {
+		t.Errorf("advance request = %+v", got)
+	}
+}
+
+func TestWarningsGoToStderr(t *testing.T) {
+	res := goodResult()
+	res.Warnings = []string{"mind the gap"}
+	for _, args := range [][]string{
+		{"shift", "--target", "pid:7", "--offset", "1h"},
+		{"shift", "--target", "pid:7", "--offset", "1h", "--json"},
+	} {
+		r := invoke(t, &recorder{result: res}, nil, args...)
+		if !strings.Contains(r.stderr, "warning: mind the gap") || (strings.Contains(r.stdout, "mind the gap") != (len(args) == 6)) {
+			t.Errorf("%v: stdout %q, stderr %q", args, r.stdout, r.stderr)
+		}
+	}
+}
+
 func TestAdvanceAcceptsAmountBeforeOrAfterFlags(t *testing.T) {
 	for _, args := range [][]string{
 		{"advance", "--target", "pid:7", "1h"},
@@ -180,6 +206,7 @@ func TestUsageErrors(t *testing.T) {
 		{"serve", "--listen", "0.0.0.0:7420"}, // exposed without a token
 		{"serve", "--listen", "nonsense"},     // not host:port
 		{"run"},                               // no command
+		{"run", "--wake", "--", "true"},       // nothing waits yet
 		{"run", "--freeze", "--", "true"},     // freeze without a time
 		{"run", "--offset", "1d", "--at", "2030-01-01T00:00:00Z", "--", "true"},
 	}

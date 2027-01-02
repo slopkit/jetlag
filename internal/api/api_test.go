@@ -69,10 +69,10 @@ func TestRoundTripEveryOperation(t *testing.T) {
 	_, c := serve(t, s, "")
 	ctx := context.Background()
 
-	if _, err := c.Shift(ctx, control.ShiftRequest{Target: "pid:1", Offset: "30d", Freeze: true}); err != nil {
+	if _, err := c.Shift(ctx, control.ShiftRequest{Target: "pid:1", Offset: "30d", Freeze: true, Wake: true}); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.got.(control.ShiftRequest); s.called != "shift" || got.Offset != "30d" || !got.Freeze || got.Target != "pid:1" {
+	if got := s.got.(control.ShiftRequest); s.called != "shift" || got.Offset != "30d" || !got.Freeze || !got.Wake || got.Target != "pid:1" {
 		t.Errorf("shift: %s %+v", s.called, s.got)
 	}
 	if _, err := c.Freeze(ctx, control.FreezeRequest{Target: "pid:1", At: "2030-01-01T00:00:00Z"}); err != nil || s.called != "freeze" {
@@ -81,7 +81,7 @@ func TestRoundTripEveryOperation(t *testing.T) {
 	if _, err := c.Unfreeze(ctx, control.TargetRequest{Target: "pid:1"}); err != nil || s.called != "unfreeze" {
 		t.Errorf("unfreeze: %s %v", s.called, err)
 	}
-	if _, err := c.Advance(ctx, control.AdvanceRequest{Target: "pid:1", By: "1h"}); err != nil || s.got.(control.AdvanceRequest).By != "1h" {
+	if _, err := c.Advance(ctx, control.AdvanceRequest{Target: "pid:1", By: "1h", Wake: true}); err != nil || s.got.(control.AdvanceRequest) != (control.AdvanceRequest{Target: "pid:1", By: "1h", Wake: true}) {
 		t.Errorf("advance: %s %v", s.called, err)
 	}
 	if _, err := c.Reset(ctx, control.TargetRequest{Target: "pid:1"}); err != nil || s.called != "reset" {

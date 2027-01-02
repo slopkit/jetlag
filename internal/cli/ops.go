@@ -28,6 +28,7 @@ func runShift(ctx context.Context, args []string, env Env) error {
 	at := fs.String("at", "", "the time the clock should show now, RFC 3339 (instead of --offset)")
 	freeze := fs.Bool("freeze", false, "stop the clock at the shifted instant")
 	mono := fs.Bool("monotonic", false, "also shift the monotonic clocks (a Monotonic Shift; see docs/monotonic.md)")
+	wake := fs.Bool("wake", false, "also end the waits (sleeps, timeouts) the shift makes due, and shorten longer ones by it; implies --monotonic")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return err
@@ -42,7 +43,7 @@ func runShift(ctx context.Context, args []string, env Env) error {
 	if err != nil {
 		return err
 	}
-	res, err := ctl.Shift(ctx, control.ShiftRequest{Target: cf.target, Offset: *offset, At: *at, Freeze: *freeze, Monotonic: *mono})
+	res, err := ctl.Shift(ctx, control.ShiftRequest{Target: cf.target, Offset: *offset, At: *at, Freeze: *freeze, Monotonic: *mono, Wake: *wake})
 	return printResult(env, cf.json, res, err)
 }
 
@@ -73,6 +74,7 @@ func runAdvance(ctx context.Context, args []string, env Env) error {
 	var cf clientFlags
 	fs := newFlags("advance", env)
 	cf.bind(fs, env, true)
+	wake := fs.Bool("wake", false, "also end the waits (sleeps, timeouts) the advance makes due, and shorten longer ones by it; needs a Monotonic Shift")
 	pos, err := parseInterspersed(fs, args)
 	if err != nil {
 		return err
@@ -87,7 +89,7 @@ func runAdvance(ctx context.Context, args []string, env Env) error {
 	if err != nil {
 		return err
 	}
-	res, err := ctl.Advance(ctx, control.AdvanceRequest{Target: cf.target, By: pos[0]})
+	res, err := ctl.Advance(ctx, control.AdvanceRequest{Target: cf.target, By: pos[0], Wake: *wake})
 	return printResult(env, cf.json, res, err)
 }
 
@@ -181,6 +183,9 @@ func printResult(env Env, asJSON bool, res *control.Result, err error) error {
 	} else {
 		formatResult(env.Stdout, res)
 	}
+	for _, m := range res.Warnings {
+		fmt.Fprintf(env.Stderr, "jetlag: warning: %s\n", m)
+	}
 	if !res.OK {
 		if !asJSON {
 			fmt.Fprintf(env.Stderr, "jetlag: %d of %d processes failed\n", res.Failed(), len(res.Processes))
@@ -218,9 +223,6 @@ func formatResult(w io.Writer, res *control.Result) {
 	}
 	for _, s := range res.Skipped {
 		fmt.Fprintf(w, "  skipped %d %s: %s\n", s.PID, s.Comm, s.Reason)
-	}
-	for _, m := range res.Warnings {
-		fmt.Fprintf(w, "  warning: %s\n", m)
 	}
 }
 
