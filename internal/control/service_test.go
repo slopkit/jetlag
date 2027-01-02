@@ -20,6 +20,9 @@ type fakeBackend struct {
 	states   map[int]clock.State
 	applyErr map[int]error
 	applied  []int // pids Apply was called for, in order
+	woken    []int // those with Wake
+	bound    bool  // what Bound says of every pid
+	onApply  func(pid int)
 }
 
 func newFakeBackend(now func() time.Time) *fakeBackend {
@@ -46,6 +49,12 @@ func (b *fakeBackend) Apply(pid int, d clock.Desired) error {
 		return err
 	}
 	b.applied = append(b.applied, pid)
+	if d.Wake {
+		b.woken = append(b.woken, pid)
+	}
+	if b.onApply != nil {
+		b.onApply(pid)
+	}
 	gen := b.states[pid].Generation + 1
 	if d.Frozen {
 		b.states[pid] = clock.State{Mode: clock.Frozen, At: d.At, Injected: true, Generation: gen, Monotonic: d.Monotonic}
@@ -54,6 +63,9 @@ func (b *fakeBackend) Apply(pid int, d clock.Desired) error {
 	}
 	return nil
 }
+
+// Bound implements clock.Binder.
+func (b *fakeBackend) Bound(int) bool { return b.bound }
 
 func (b *fakeBackend) Uninstall(pid int) error {
 	b.mu.Lock()
@@ -161,6 +173,7 @@ func TestShiftRejects(t *testing.T) {
 		{"both", ShiftRequest{Target: "pid:10", Offset: "1d", At: "2030-01-01T00:00:00Z"}, CodeInvalid},
 		{"bad offset", ShiftRequest{Target: "pid:10", Offset: "tomorrow"}, CodeInvalid},
 		{"bad at", ShiftRequest{Target: "pid:10", At: "next week"}, CodeInvalid},
+		{"wake and freeze", ShiftRequest{Target: "pid:10", Offset: "1d", Freeze: true, Wake: true}, CodeInvalid},
 		{"bad target", ShiftRequest{Target: "nonsense", Offset: "1d"}, CodeInvalid},
 		{"unknown target", ShiftRequest{Target: "pid:99", Offset: "1d"}, CodeNotFound},
 	}

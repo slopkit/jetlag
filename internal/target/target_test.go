@@ -184,6 +184,22 @@ func TestResolveCgroup(t *testing.T) {
 	}
 }
 
+// A process lives on in its other threads when its main thread has exited.
+func TestResolveAProcessWithoutItsMainThread(t *testing.T) {
+	f := newFakeSystem(t)
+	f.addProc(100, "app", "Z", 0)
+	f.write(filepath.Join(f.proc, "100", "task", "100", "stat"), "100 (app) Z 1 100 100 0 -1 0 0\n")
+	f.write(filepath.Join(f.proc, "100", "task", "101", "stat"), "101 (wor) ker) S 1 100 100 0 -1 0 0\n")
+	res, err := f.resolver(999).Resolve(Target{Kind: PID, PID: 100})
+	if err != nil || len(res.Processes) != 1 {
+		t.Errorf("resolution = %+v, %v; want the process", res, err)
+	}
+	f.write(filepath.Join(f.proc, "100", "task", "101", "stat"), "101 (wor) ker) X 1 100 100 0 -1 0 0\n")
+	if _, err := f.resolver(999).Resolve(Target{Kind: PID, PID: 100}); err == nil {
+		t.Error("a process without a living thread was not refused")
+	}
+}
+
 func TestResolveTree(t *testing.T) {
 	f := newFakeSystem(t)
 	f.addProc(10, "cargo", "S", 0, "cargo", "run")

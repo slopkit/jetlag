@@ -51,7 +51,7 @@ Shifting a process that Jetlag did not start needs `CAP_SYS_PTRACE` on the `jetl
 - [Get started](https://jetlag.slopkit.dev/start/): install, `jetlag run`, and resetting a running program over the API.
 - [docs/guide.md](docs/guide.md): Targets, freezing and advancing, privileges, the stack profile and releasing.
 - [docs/api.md](docs/api.md): the HTTP API.
-- [docs/monotonic.md](docs/monotonic.md): shifting monotonic clocks.
+- [docs/monotonic.md](docs/monotonic.md): shifting monotonic clocks, and what happens to sleeps and timeouts.
 - [docs/kubernetes.md](docs/kubernetes.md): Targets in a Kubernetes cluster.
 
 ## Telemetry

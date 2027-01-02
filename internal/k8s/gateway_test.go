@@ -20,6 +20,7 @@ type agent struct {
 	pids               []int
 	err                error
 	seen               []string // targets it was asked about
+	woken              int      // requests with wake
 }
 
 func (a *agent) result(spec string) (*control.Result, error) {
@@ -35,6 +36,15 @@ func (a *agent) result(spec string) (*control.Result, error) {
 }
 
 func (a *agent) Shift(_ context.Context, req control.ShiftRequest) (*control.Result, error) {
+	if req.Wake {
+		a.woken++
+	}
+	return a.result(req.Target)
+}
+func (a *agent) Advance(_ context.Context, req control.AdvanceRequest) (*control.Result, error) {
+	if req.Wake {
+		a.woken++
+	}
 	return a.result(req.Target)
 }
 func (a *agent) Status(_ context.Context, req control.TargetRequest) (*control.Result, error) {
@@ -91,6 +101,20 @@ func TestGatewayMergesTheAgents(t *testing.T) {
 	rs, err := g.Resolve(context.Background(), control.TargetRequest{Target: "k8s:shop/app=api"})
 	if err != nil || len(rs.Processes) != 3 {
 		t.Errorf("resolve = %+v, %v", rs, err)
+	}
+}
+
+func TestGatewayPassesWakeOn(t *testing.T) {
+	a := &agent{node: "n1", pids: []int{10}}
+	g := gw(serve(t, a))
+	if _, err := g.Shift(context.Background(), control.ShiftRequest{Target: "k8s:shop/app=api", Offset: "1h", Wake: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.Advance(context.Background(), control.AdvanceRequest{Target: "k8s:shop/app=api", By: "1h", Wake: true}); err != nil {
+		t.Fatal(err)
+	}
+	if a.woken != 2 {
+		t.Errorf("the agent saw wake in %d of 2 requests", a.woken)
 	}
 }
 

@@ -213,6 +213,9 @@ func runRun(ctx context.Context, args []string, env Env) (int, error) {
 	if follow && want == nil {
 		want = &clock.Desired{}
 	}
+	if noFollow && monotonic && want != nil {
+		fmt.Fprintln(env.Stderr, "jetlag: warning: with --no-follow Jetlag does not stay attached, so a wait with an absolute deadline (Python's time.sleep, Rust's recv_timeout) lasts longer by the Offset; leave --no-follow out to keep waits to their length")
+	}
 	var tree clock.Tree
 	if want != nil {
 		tree, err = clock.Epochd{}.Start(cmd, *want, follow)
@@ -268,6 +271,7 @@ func runRun(ctx context.Context, args []string, env Env) (int, error) {
 			return 0, fmt.Errorf("API server stopped: %w", err)
 		case code := <-done:
 			if tree != nil {
+				waitForBound(tree, sigs, env)
 				_ = tree.Stop()
 			}
 			stopServe()
@@ -275,6 +279,34 @@ func runRun(ctx context.Context, args []string, env Env) (int, error) {
 				<-served
 			}
 			return code, nil
+		}
+	}
+}
+
+// waitForBound waits for the processes the command left running that have had a
+// Monotonic Shift: they cannot run on without Jetlag. Signals go to them, and
+// SIGINT ends the wait, and with it them.
+func waitForBound(tree clock.Tree, sigs <-chan os.Signal, env Env) {
+	tk := time.NewTicker(50 * time.Millisecond)
+	defer tk.Stop()
+	for told := false; ; {
+		pids := tree.Bound()
+		if len(pids) == 0 {
+			return
+		}
+		select {
+		case sig := <-sigs:
+			if sig == os.Interrupt {
+				return
+			}
+			for _, pid := range pids {
+				_ = syscall.Kill(pid, sig.(syscall.Signal))
+			}
+		case <-tk.C:
+			if !told {
+				told = true
+				fmt.Fprintf(env.Stderr, "jetlag: the command has exited; waiting for the %s it left running, which cannot do without Jetlag after a Monotonic Shift (Ctrl-C ends them)\n", plural(len(pids), "process", "processes"))
+			}
 		}
 	}
 }

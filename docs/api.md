@@ -22,13 +22,15 @@ An **Offset** (`offset`, `by`) is a duration in days, hours, minutes and seconds
 | `GET /healthz` | | `{"status":"ok","version":"..."}`. No auth. |
 | `GET /v1/resolve` | `?target=T` | Dry run: lists the processes the Target selects. Changes nothing. |
 | `GET /v1/status` | `?target=T` | Reads each process's Wall Clock. |
-| `POST /v1/shift` | `{"target":"T","offset":"30d"}` or `{"target":"T","at":"2030-01-01T00:00:00Z"}`, optional `"freeze":true`, `"monotonic":true` | Sets the Offset (injecting the process first if needed). With `freeze`, the clock stops at the shifted instant. Exactly one of `offset` and `at`. |
+| `POST /v1/shift` | `{"target":"T","offset":"30d"}` or `{"target":"T","at":"2030-01-01T00:00:00Z"}`, optional `"freeze":true`, `"monotonic":true`, `"wake":true` | Sets the Offset (injecting the process first if needed). With `freeze`, the clock stops at the shifted instant. Exactly one of `offset` and `at`, and not both `freeze` and `wake`. |
 | `POST /v1/freeze` | `{"target":"T"}`, optional `"at":"<time>"` | Stops the clock. Without `at` it stops at what the Target's lowest pid shows now. |
 | `POST /v1/unfreeze` | `{"target":"T"}` | A frozen clock runs again from the instant it stopped at. Processes that are not frozen are left alone. |
-| `POST /v1/advance` | `{"target":"T","by":"1h"}` | Moves each clock by `by` (negative moves back), keeping its mode. A frozen clock stays frozen. |
-| `POST /v1/reset` | `{"target":"T"}` | Back to real time. Removes every Injection, so processes behave as if Jetlag had never touched them. Works on a process that was never injected. |
+| `POST /v1/advance` | `{"target":"T","by":"1h"}`, optional `"wake":true` | Moves each clock by `by` (negative moves back), keeping its mode. A frozen clock stays frozen. |
+| `POST /v1/reset` | `{"target":"T"}` | Back to real time. Removes every Injection, so processes behave as if Jetlag had never touched them. Works on a process that was never injected. A program under `jetlag run` that had a Monotonic Shift keeps its Injection, with an Offset of zero ([why](monotonic.md#a-wait-that-starts-later)). |
 
 `monotonic: true` is a Monotonic Shift: the monotonic clocks move with the Wall Clock (see [`monotonic.md`](monotonic.md) for what that does to timers). Processes report `"monotonic": true` in results. `advance`, `freeze` and `unfreeze` keep it.
+
+`wake: true` also ends the kernel waits (sleeps, timeouts) that a jump forward makes due, and shortens longer ones by the jump ([details](monotonic.md#a-wait-that-is-already-running---wake)). On `shift` it implies `monotonic`. On `advance` every process must have a Monotonic Shift; otherwise the request fails with `invalid_request` and changes nothing. A process that exits because its wait ended is listed in `skipped` and is not an error.
 
 A Target is `pid:<pid>`, `tree:<pid>` (the process and all its descendants now), `cgroup:<path>`, or under `jetlag run --listen`, `child`.
 
@@ -68,11 +70,11 @@ A Target is `pid:<pid>`, `tree:<pid>` (the process and all its descendants now),
 | `mode` | `real`, `advancing` or `frozen`. |
 | `time` | The Wall Clock the process sees now. |
 | `offset`, `offset_seconds` | `time` minus real time. For a frozen clock this shrinks as real time passes. |
-| `injected` | Whether epochd's hooks are in the process. After `reset` it is `false`. |
+| `injected` | Whether epochd's hooks are in the process. After `reset` it is `false`, except under `jetlag run` after a Monotonic Shift. |
 | `generation` | How many times epochd wrote the clock. |
 | `error` | Present instead of the clock fields when the operation failed for that process: `{"code","message"}`. Codes: `permission_denied`, `process_gone`, `injection_lost` (the process exec'd), `failed`. |
-| `skipped` | Processes the Target matched that Jetlag never touches (kernel threads, zombies, itself). |
-| `warnings` | Notes such as: a cgroup shift made by a one-shot CLI call does not cover processes that start later. |
+| `skipped` | Processes the Target matched that Jetlag never touches (kernel threads, zombies, itself), and processes that exited when `wake` ended their wait. |
+| `warnings` | Notes such as: a cgroup shift made by a one-shot CLI call does not cover processes that start later; after a Monotonic Shift of processes Jetlag did not start, the waits they start from now on last longer by the Offset. The CLI prints them on stderr. |
 
 One stuck process never hides the others, so a failure on some processes is a Result and not an HTTP error. The status code summarizes it:
 
@@ -97,7 +99,7 @@ A `403` or `500` with a `processes` body is a Result. A body with an `error` obj
 
 | Status | `code` | When |
 |---|---|---|
-| `400` | `invalid_request` | Bad Target, offset or time, bad JSON, both or neither of `offset` and `at`, refusing to shift Jetlag itself. |
+| `400` | `invalid_request` | Bad Target, offset or time, bad JSON, both or neither of `offset` and `at`, `wake` with `freeze`, `wake` on an `advance` without a Monotonic Shift, refusing to shift Jetlag itself. |
 | `401` | `unauthorized` | Missing or wrong bearer token. |
 | `403` | `forbidden` | No token configured and the `Host` header is not loopback. |
 | `404` | `not_found` | The process or cgroup does not exist, or the endpoint does not. |

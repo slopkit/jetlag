@@ -11,7 +11,7 @@ The [patch ADR](2026-12-02-patch-epochd-adr.md) carried our three epochd changes
 
 ## Decision
 
-`slopkit/epochd` (internal GitLab project) is a fork of `github.com/bkaznowski/epochd`. `main` and the upstream tags mirror upstream; the branch `slopkit` is `v0.8.1` plus the three changes as separate commits, and the tag `v0.8.1-slopkit.1` marks its head. Its `SLOPKIT.md` says what it changes and that it exists until upstream takes the changes. The module path does not change.
+`slopkit/epochd` (internal GitLab project) is a fork of `github.com/bkaznowski/epochd`. `main` and the upstream tags mirror upstream; the branch `slopkit` is `v0.8.1` plus the three changes as separate commits, and the tag `v0.8.1-slopkit.1` marks its head (later tags add to it; `nix/epochd.json` has the current one). Its `SLOPKIT.md` says what it changes and that it exists until upstream takes the changes. The module path does not change.
 
 Jetlag pins the fork by tag and commit in [`nix/epochd.json`](../../nix/epochd.json) and keeps `replace github.com/bkaznowski/epochd => ./third_party/epochd` in `go.mod`:
 

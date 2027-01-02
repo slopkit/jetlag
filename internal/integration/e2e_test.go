@@ -31,7 +31,7 @@ var (
 func jetlag(t *testing.T) string {
 	t.Helper()
 	buildOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "jetlag-e2e")
+		dir, err := buildDir("jetlag-e2e")
 		if err != nil {
 			buildErr = err
 			return

@@ -10,3 +10,4 @@ Accepted ADRs for SlopKit Jetlag. Vocabulary: [`../../CONTEXT.md`](../../CONTEXT
 | [2026-12-01](./2026-12-01-api-access-adr.md) | The Jetlag API is loopback-only unless it has a token |
 | [2026-12-02](./2026-12-02-patch-epochd-adr.md) | Carry our epochd changes as patches against the pinned version (superseded) |
 | [2026-12-03](./2026-12-03-fork-epochd-adr.md) | Use our own epochd fork, `slopkit/epochd` |
+| [2027-01-02](./2027-01-02-translate-deadlines-adr.md) | Stay attached after a Monotonic Shift and translate deadlines |

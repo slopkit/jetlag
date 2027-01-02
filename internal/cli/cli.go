@@ -42,10 +42,10 @@ const (
 const usage = `jetlag shifts the clock that running processes see, without restarting them.
 
 Usage:
-  jetlag shift   --target T (--offset D | --at TIME) [--freeze]   set the Offset
+  jetlag shift   --target T (--offset D | --at TIME) [--freeze | --wake]   set the Offset
   jetlag freeze  --target T [--at TIME]                           stop the clock
   jetlag unfreeze --target T                                      let a frozen clock run
-  jetlag advance --target T D                                     move the clock by D
+  jetlag advance --target T [--wake] D                            move the clock by D
   jetlag reset   --target T                                       back to real time
   jetlag status  --target T                                       show each process's clock
   jetlag resolve --target T                                       dry run: list the processes
@@ -55,6 +55,7 @@ Usage:
   jetlag version
 
 A Target T is pid:<pid>, tree:<pid> (a process and its descendants) or cgroup:<path>. An Offset D is like 30d, -2h, 1d12h.
+--wake also ends the sleeps and timeouts the change makes due.
 Operations run in this process, or against a server with --server URL
 (or JETLAG_URL). Run "jetlag <command> -h" for flags.
 

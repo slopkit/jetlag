@@ -339,6 +339,32 @@ func (p procInfo) process() Process {
 	return Process{PID: p.pid, Comm: p.comm, Cmdline: p.cmdline}
 }
 
+func exited(state string) bool { return state == "Z" || state == "X" }
+
+// threadsLive reports whether any thread of the process at dir still runs.
+func (r Resolver) threadsLive(dir string) bool {
+	stats, _ := filepath.Glob(filepath.Join(dir, "task", "*", "stat"))
+	for _, p := range stats {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		_, rest, ok := cutLast(string(raw), ")")
+		if f := strings.Fields(rest); ok && len(f) > 0 && !exited(f[0]) {
+			return true
+		}
+	}
+	return false
+}
+
+func cutLast(s, sep string) (before, after string, ok bool) {
+	i := strings.LastIndex(s, sep)
+	if i < 0 {
+		return s, "", false
+	}
+	return s[:i], s[i+len(sep):], true
+}
+
 // pfKthread is PF_KTHREAD in /proc/<pid>/stat's flags field.
 const pfKthread = 0x00200000
 
@@ -364,7 +390,8 @@ func (r Resolver) inspect(pid int) (procInfo, error) {
 	info := procInfo{pid: pid, comm: stat[start+1 : end]}
 	fields := strings.Fields(stat[end+1:])
 	if len(fields) >= 7 {
-		if fields[0] == "Z" || fields[0] == "X" {
+		// When only the main thread has exited, the process lives on in others.
+		if exited(fields[0]) && !r.threadsLive(dir) {
 			info.skip = "zombie"
 		}
 		if flags, err := strconv.ParseUint(fields[6], 10, 64); err == nil && flags&pfKthread != 0 {
